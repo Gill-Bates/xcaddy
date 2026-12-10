@@ -638,7 +638,7 @@ jobs:
           INPUTS_HASH: ${{ needs.recover-stage.outputs.inputs_hash || needs.check-version.outputs.inputs_hash }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          python3 scripts/release_notes.py --package-version "$PKG_VERSION" --caddy-version "$CADDY_VERSION" \
+          python3 scripts/release_notes.py notes --package-version "$PKG_VERSION" --caddy-version "$CADDY_VERSION" \
             --inputs-hash "$INPUTS_HASH" --run-url "$RUN_URL" --out notes.md
           python3 scripts/github_release.py --package-version "$PKG_VERSION" --bundle bundle \
             --notes notes.md --target "$GITHUB_SHA"

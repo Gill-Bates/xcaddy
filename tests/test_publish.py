@@ -708,16 +708,38 @@ def test_a_missing_package_stops_the_release_before_any_gh_call(tmp_path):
         github_release.expected_assets(tmp_path, "2.11.9+xcaddy.1")
 
 
-def test_release_notes_name_version_upstream_modules_and_run():
+def test_release_notes_list_core_and_every_locked_module_with_ids():
     import release_notes
 
+    rows = [{"module": "github.com/a/b/v2", "version": "v1.2.3", "purpose": "p", "ids": ["x.y"]}]
     notes = release_notes.render(
-        "2.11.9+xcaddy.2", "2.11.9", "abc", "https://example.test/run/1", ["github.com/a/b"]
+        "2.11.9+xcaddy.2", "2.11.9", "abc", "https://example.test/run/1", rows
     )
-    for expected in ("caddy/releases/tag/v2.11.9", "`abc`", "`github.com/a/b`", "run/1"):
+    for expected in (
+        "caddy/releases/tag/v2.11.9",
+        "`abc`",
+        "| [Caddy](https://github.com/caddyserver/caddy) | `2.11.9` |",
+        "| [`github.com/a/b/v2`](https://github.com/a/b) | `v1.2.3` | `x.y` |",
+        "run/1",
+    ):
         assert expected in notes
     with pytest.raises(release_notes.ScriptError):
-        release_notes.render("2.11.8+xcaddy.2", "2.11.9", "abc", "u", [])
+        release_notes.render("2.11.8+xcaddy.2", "2.11.9", "abc", "u", rows)
+
+
+def test_readme_module_table_matches_the_modules_the_build_uses():
+    import release_notes
+    from common import repo_root
+
+    root = repo_root()
+    rows = release_notes.module_rows(root / "config/modules.txt", root / "config/modules.lock")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    block = readme.split("<!-- modules-table:start", 1)[1].split("-->\n", 1)[1]
+    block = block.split("<!-- modules-table:end -->", 1)[0]
+    assert block == release_notes.readme_table(rows), (
+        "regenerate: python3 scripts/release_notes.py readme-table --out FILE"
+    )
+    assert all(row["purpose"] for row in rows), "every module needs a '# purpose' in modules.txt"
 
 
 @pytest.mark.parametrize("name", ["01-ci.yml", "04-security.yml"])

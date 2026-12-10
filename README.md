@@ -36,11 +36,19 @@ Upgrade with `sudo apt update && sudo apt upgrade`. The package replaces the off
 
 `config/modules.txt` lists one module per line (`github.com/owner/repo[/vN][@version]`, `@version` is `vX.Y.Z` or a 40-character
 commit). Every entry must be in the official [Caddy module registry](https://caddyserver.com/docs/modules). After editing, run
-`python3 scripts/modules.py validate` and `python3 scripts/lock.py update`; builds use only `config/modules.lock`.
+`python3 scripts/modules.py validate` and `python3 scripts/lock.py update`; builds use only `config/modules.lock`. A trailing `# text` on an entry is its purpose in the table below and in the release notes.
+
+<!-- modules-table:start (python3 scripts/release_notes.py readme-table --out FILE) -->
+| Module | Adds | Version | Caddy module IDs |
+| --- | --- | --- | --- |
+| [`github.com/hslatman/caddy-crowdsec-bouncer`](https://github.com/hslatman/caddy-crowdsec-bouncer) | Blocks requests from IPs that CrowdSec flags; optional AppSec handler | `v0.15.0` | `admin.api.crowdsec`, `crowdsec`, `http.handlers.appsec`, `http.handlers.crowdsec`, `layer4.matchers.crowdsec` |
+| [`github.com/mholt/caddy-ratelimit`](https://github.com/mholt/caddy-ratelimit) | Rate limiting for HTTP handlers | `v0.1.0` | `http.handlers.rate_limit` |
+| [`github.com/ueffel/caddy-brotli`](https://github.com/ueffel/caddy-brotli) | Brotli response compression | `v1.7.0` | `http.encoders.br` |
+<!-- modules-table:end -->
 
 ## How it works
 
-- `02-check-updates.yml` runs daily at 04:15 UTC and dispatches `03-build.yml` only when the latest stable Caddy release,
+- `02-check-updates.yml` runs daily at 04:23 UTC and dispatches `03-build.yml` only when the latest stable Caddy release,
   the build inputs or an unconfirmed publication call for a build.
 - `03-build.yml` builds, tests, scans and signs the packages, publishes them to GitHub Pages, verifies the public result and
   then creates the GitHub Release `v<version>+xcaddy.<revision>`. It runs on that dispatch, on pushes to `main` that touch
@@ -56,11 +64,11 @@ Pipeline details and conventions: [.github/AGENTS.md](.github/AGENTS.md).
 
 1. Settings, Pages: Source "GitHub Actions".
 2. Settings, Actions, General: workflow permissions "Read repository contents" (jobs raise it themselves).
-3. Environments `apt-publish` (holds the signing secrets; restrict to `main`) and `github-pages` (restrict to `main`).
+3. Environments `apt-publish` (holds the signing secrets), `github-pages` and `github-release` (holds `RELEASE_TOKEN`, see 6); restrict all three to `main`.
 4. Branch protection on `main`: no force pushes. Do not protect the `apt-repo` branch against the workflow token.
 5. Secrets in `apt-publish`: `APT_GPG_PRIVATE_KEY`, `APT_GPG_PASSPHRASE`. Repository variable `APT_GPG_KEY_ID`: the full 40-hex
    primary fingerprint, required before the first release; every workflow trusts only that signer.
-6. Optional secret `RELEASE_TOKEN`: a fine-grained token with `contents: write` and `workflows: write` (classic: `repo` and
+6. Optional secret `RELEASE_TOKEN` (environment `github-release`): a fine-grained token with `contents: write` and `workflows: write` (classic: `repo` and
    `workflow`). `github-release` uses it, else `GITHUB_TOKEN`, which GitHub can reject (403) when the tagged commit changes
    workflow files.
 
