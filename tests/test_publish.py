@@ -632,9 +632,8 @@ def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary()
             assert _needs(job), f"{name} has no gate"
 
 
-def test_the_release_runs_in_a_dedicated_environment_and_summary_reports_its_failure():
+def test_summary_reports_a_failed_github_release():
     jobs = _load_workflow("03-build.yml")["jobs"]
-    assert jobs["github-release"]["environment"] == "github-release"
     assert "github-release" in _needs(jobs["summary"])
 
 

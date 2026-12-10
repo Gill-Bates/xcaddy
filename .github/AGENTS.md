@@ -16,7 +16,7 @@ CI/CD for `xcaddy`: `workflows/01-ci.yml` (PR gate, no secrets), `02-check-updat
 `ruff check . && ruff format --check . && pytest -q`; `shellcheck -s sh packaging/postinst packaging/prerm packaging/postrm`; `actionlint -config-file .github/actionlint.yaml`.
 - `03-build.yml` runs `01-ci.yml` as `ci-gate` (reusable, probe build skipped) before `build`; unchanged and recovery runs skip it.
 - Run steps use `defaults.run.shell: bash` (pipefail); validate command substitutions before writing `$GITHUB_OUTPUT`.
-- `github-release` runs in environment `github-release` and goes through `scripts/github_release.py` (draft, verify assets, publish; a complete release is never touched).
+- `github-release` uses no environment (`RELEASE_TOKEN` is a repository secret) and goes through `scripts/github_release.py` (draft, verify assets, publish; a complete release is never touched).
 - A non-force dispatch can replace a still-waiting `force_build` run (one pending run per concurrency group); dispatch it again.
 - `notify-failure` jobs open or update one issue per failing workflow (`issues: write` only there).
 - zizmor reports `unpinned-tools` for the `setup-trivy` steps because the version comes from `scripts/toolchain.py`; no zizmor gate exists until the user agrees to that exception.

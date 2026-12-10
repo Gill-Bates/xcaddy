@@ -616,7 +616,6 @@ jobs:
     if: ${{ !cancelled() && needs.verify-status.result == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    environment: github-release
     permissions:
       contents: write
     steps:
