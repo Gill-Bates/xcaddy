@@ -34,7 +34,7 @@ Upgrade with `sudo apt update && sudo apt upgrade`. The package replaces the off
 
 ## Modules
 
-<!-- modules-table:start (python3 scripts/release_notes.py readme-table --out FILE) -->
+<!-- modules-table:start (python3 scripts/modules_table.py --out FILE) -->
 | Module | Adds | Version | Caddy module IDs |
 | --- | --- | --- | --- |
 | [`github.com/hslatman/caddy-crowdsec-bouncer`](https://github.com/hslatman/caddy-crowdsec-bouncer) | Blocks requests from IPs that CrowdSec flags; optional AppSec handler | `v0.15.0` | `admin.api.crowdsec`, `crowdsec`, `http.handlers.appsec`, `http.handlers.crowdsec`, `layer4.matchers.crowdsec` |
@@ -51,7 +51,7 @@ Upgrade with `sudo apt update && sudo apt upgrade`. The package replaces the off
   changes (`config/`, `scripts/`, `packaging/`, `apt/`) are picked up by the next daily check or a manual run. It publishes from `main` only.
 - Idempotent: every run first compares the published state with the latest Caddy release and the build inputs. An unchanged
   run builds, uploads and releases nothing, and runs are serialized, so a queued run decides on what the previous one published.
-- Exception: `workflow_dispatch` with `force_build` deliberately publishes the next revision.
+- A manual run is a test run by default (`override_release` off): it builds, tests and scans everything but publishes nothing. Publishing needs `override_release` (the daily check sets it); `force_build` together with it deliberately publishes the next revision.
 - `01-ci.yml` checks pushes to `main` and pull requests that change code (not Markdown, text, `.gitignore`, `LICENSE` or images; `config/modules.txt` counts as code); `04-security.yml` rescans the published packages weekly.
 
 Pipeline details and conventions: [.github/AGENTS.md](.github/AGENTS.md).

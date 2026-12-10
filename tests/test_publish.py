@@ -641,6 +641,37 @@ def test_publishing_jobs_only_update_the_apt_repository_and_pages():
     )
 
 
+def _gated_on_publish(jobs, name, seen=()):
+    job = jobs[name]
+    if "outputs.publish == 'true'" in str(job.get("if", "")):
+        return True
+    return bool(_needs(job)) and all(
+        _gated_on_publish(jobs, n, (*seen, name)) for n in _needs(job) if n not in seen
+    )
+
+
+def test_a_run_without_override_release_is_a_test_run_that_writes_nothing():
+    workflow = _load_workflow("03-build.yml")
+    jobs = workflow["jobs"]
+    override = workflow[True]["workflow_dispatch"]["inputs"]["override_release"]
+    assert override["default"] is False and override["type"] == "boolean"
+    group = workflow["concurrency"]["group"]
+    assert "inputs.override_release && 'release-publish'" in group and "run_id" in group
+    for name, job in jobs.items():
+        permissions = job.get("permissions") or {}
+        writes = any(permissions.get(p) == "write" for p in ("contents", "pages")) or any(
+            key in job for key in ("environment",)
+        )
+        if writes:
+            assert _gated_on_publish(jobs, name), f"{name} could write in a test run"
+    assert "(inputs.force_build || !inputs.override_release)" in str(jobs["check-version"])
+
+
+def test_the_daily_check_dispatches_a_publishing_run():
+    steps = _load_workflow("02-check-updates.yml")["jobs"]["trigger-build"]["steps"]
+    assert any("-f override_release=true" in step.get("run", "") for step in steps)
+
+
 def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary():
     jobs = _load_workflow("03-build.yml")["jobs"]
     # The only unconditional gates: build (should_build) and recover-stage (recover).
@@ -679,6 +710,36 @@ def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary()
         ("true", "false", "success skipped", "success", "skipped", "success", 1, "Failed"),
     ],
 )
+def _run_summary(tmp_path, **env):
+    jobs = _load_workflow("03-build.yml")["jobs"]
+    summary = tmp_path / "summary.md"
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", jobs["summary"]["steps"][0]["run"]],
+        env={"GITHUB_STEP_SUMMARY": str(summary), "CI_GATE": "success", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode, summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("results", "build", "code", "outcome"),
+    [
+        ("success success skipped", "success", 0, "Test run: built and tested, nothing published"),
+        ("success failure skipped", "failure", 1, "test run did not build and test cleanly"),
+        ("success skipped skipped", "skipped", 1, "test run did not build and test cleanly"),
+    ],
+)
+def test_a_test_run_reports_built_and_tested_without_publishing(
+    tmp_path, results, build, code, outcome
+):
+    env = {"PUBLISH": "false", "RESULTS": results, "BUILD_RESULT": build}
+    returned, text = _run_summary(tmp_path, SHOULD_BUILD="true", RECOVER="false", **env)
+    assert returned == code
+    assert outcome in text
+
+
 def test_summary_reports_the_apt_publication_outcome(
     tmp_path, should_build, recover, results, deploy_status, verify_status, ci_gate, code, outcome
 ):
@@ -696,6 +757,8 @@ def test_summary_reports_the_apt_publication_outcome(
             "DEPLOY_STATUS": deploy_status,
             "VERIFY_STATUS": verify_status,
             "CI_GATE": ci_gate,
+            "PUBLISH": "true",
+            "BUILD_RESULT": "success",
         },
         capture_output=True,
         text=True,
@@ -705,106 +768,17 @@ def test_summary_reports_the_apt_publication_outcome(
     assert outcome in summary.read_text(encoding="utf-8")
 
 
-class FakeGh:
-    """Stands in for the gh CLI: one release with draft state and asset names."""
-
-    def __init__(self, release=None):
-        self.release, self.calls = release, []
-
-    def __call__(self, cmd, **_):
-        import subprocess
-
-        args = list(cmd)[1:]
-        self.calls.append(args)
-        if args[:2] == ["release", "view"]:
-            if self.release is None:
-                return subprocess.CompletedProcess(cmd, 1, "", "release not found")
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(self.release), "")
-        if args[:2] == ["release", "create"]:
-            self.release = {"isDraft": True, "assets": []}
-        elif args[:2] == ["release", "upload"]:
-            names = [Path(a).name for a in args[3:]]
-            self.release["assets"] += [{"name": n} for n in names]
-        elif args[:2] == ["release", "edit"]:
-            self.release["isDraft"] = False
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-
-def _bundle(tmp_path):
-    pv = "2.11.9+xcaddy.1"
-    for arch in ("amd64", "arm64"):
-        (tmp_path / f"xcaddy_{pv}_{arch}.deb").write_bytes(b"deb")
-        (tmp_path / f"SHA256SUMS-{arch}").write_text("sum")
-    import github_release
-
-    return github_release.expected_assets(tmp_path, pv)
-
-
-def test_a_new_release_is_drafted_completed_then_published(tmp_path, monkeypatch):
-    import github_release
-
-    fake = FakeGh()
-    monkeypatch.setattr(github_release, "run", fake)
-    assets = _bundle(tmp_path)
-    assert github_release.publish("v1", "t", tmp_path / "n.md", "sha", assets) == "published"
-    assert fake.release["isDraft"] is False
-    assert len(fake.release["assets"]) == 4
-    assert fake.calls[1][:4] == ["release", "create", "v1", "--draft"]
-
-
-def test_a_complete_release_is_left_untouched_and_an_incomplete_one_is_topped_up(
-    tmp_path, monkeypatch
-):
-    import github_release
-
-    assets = _bundle(tmp_path)
-    done = FakeGh({"isDraft": False, "assets": [{"name": a.name} for a in assets]})
-    monkeypatch.setattr(github_release, "run", done)
-    assert github_release.publish("v1", "t", tmp_path / "n.md", "sha", assets) == "unchanged"
-    assert [c[:2] for c in done.calls] == [["release", "view"]]
-    partial = FakeGh({"isDraft": False, "assets": [{"name": assets[0].name}]})
-    monkeypatch.setattr(github_release, "run", partial)
-    assert github_release.publish("v1", "t", tmp_path / "n.md", "sha", assets) == "uploaded"
-    assert all(c[:2] != ["release", "edit"] for c in partial.calls)
-
-
-def test_a_missing_package_stops_the_release_before_any_gh_call(tmp_path):
-    import github_release
-
-    with pytest.raises(github_release.ScriptError, match="missing"):
-        github_release.expected_assets(tmp_path, "2.11.9+xcaddy.1")
-
-
-def test_release_notes_list_core_and_every_locked_module_with_ids():
-    import release_notes
-
-    rows = [{"module": "github.com/a/b/v2", "version": "v1.2.3", "purpose": "p", "ids": ["x.y"]}]
-    notes = release_notes.render(
-        "2.11.9+xcaddy.2", "2.11.9", "abc", "https://example.test/run/1", rows
-    )
-    for expected in (
-        "caddy/releases/tag/v2.11.9",
-        "`abc`",
-        "| [Caddy](https://github.com/caddyserver/caddy) | `2.11.9` |",
-        "| [`github.com/a/b/v2`](https://github.com/a/b) | `v1.2.3` | `x.y` |",
-        "run/1",
-    ):
-        assert expected in notes
-    with pytest.raises(release_notes.ScriptError):
-        release_notes.render("2.11.8+xcaddy.2", "2.11.9", "abc", "u", rows)
-
-
 def test_readme_module_table_matches_the_modules_the_build_uses():
-    import release_notes
+    import modules_table
     from common import repo_root
 
     root = repo_root()
-    rows = release_notes.module_rows(root / "config/modules.txt", root / "config/modules.lock")
+    rows = modules_table.module_rows(root / "config/modules.txt", root / "config/modules.lock")
     readme = (root / "README.md").read_text(encoding="utf-8")
     block = readme.split("<!-- modules-table:start", 1)[1].split("-->\n", 1)[1]
     block = block.split("<!-- modules-table:end -->", 1)[0]
-    assert block == release_notes.readme_table(rows), (
-        "regenerate: python3 scripts/release_notes.py readme-table --out FILE"
+    assert block == modules_table.readme_table(rows), (
+        "regenerate: python3 scripts/modules_table.py readme-table --out FILE"
     )
     assert all(row["purpose"] for row in rows), "every module needs a '# purpose' in modules.txt"
 

@@ -1,6 +1,6 @@
 # One Caddy module per line: github.com/owner/repo[/vN][@vX.Y.Z|@40-char commit]; registry modules only.
 # Without @version the latest release is built. After editing run scripts/modules.py validate and scripts/lock.py update.
-# A trailing "# text" on an entry is its one-line purpose, shown in the README and the release notes.
+# A trailing "# text" on an entry is its one-line purpose, shown in the README modules table.
 github.com/hslatman/caddy-crowdsec-bouncer  # Blocks requests from IPs that CrowdSec flags; optional AppSec handler
 github.com/mholt/caddy-ratelimit  # Rate limiting for HTTP handlers
 github.com/ueffel/caddy-brotli  # Brotli response compression

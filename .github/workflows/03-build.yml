@@ -9,12 +9,16 @@ on:
         description: Rebuild even if neither Caddy nor the build inputs changed
         type: boolean
         default: false
+      override_release:
+        description: Override existing Release?
+        type: boolean
+        default: false
 
 permissions: {}
 
-# One release at a time; a running publish is never cancelled.
+# Real runs are serialized and never cancelled; a test run gets its own group so it cannot replace a pending one.
 concurrency:
-  group: release-publish
+  group: ${{ inputs.override_release && 'release-publish' || format('build-test-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -38,6 +42,7 @@ jobs:
       recover: ${{ steps.decide.outputs.recover }}
       package_version: ${{ steps.decide.outputs.package_version }}
       inputs_hash: ${{ steps.hash.outputs.inputs_hash }}
+      publish: ${{ steps.mode.outputs.publish }}
     steps:
       - name: Releases run on the default branch only
         env:
@@ -91,10 +96,21 @@ jobs:
         env:
           LATEST: ${{ steps.latest.outputs.version }}
           INPUTS_HASH: ${{ steps.hash.outputs.inputs_hash }}
-          FORCE: ${{ inputs.force_build && 'true' || 'false' }}
+          # A test run always builds so that one switch exercises the whole pipeline.
+          FORCE: ${{ (inputs.force_build || !inputs.override_release) && 'true' || 'false' }}
         run: |
           python3 scripts/check_version.py decide --latest "$LATEST" --state published/release-manifest.json --status published/release-status.json \
             --staged repo-state/release-manifest.json --inputs-hash "$INPUTS_HASH" --force "$FORCE"
+      - name: Mode (publish only with override_release)
+        id: mode
+        env:
+          PUBLISH: ${{ inputs.override_release && 'true' || 'false' }}
+          PKG_VERSION: ${{ steps.decide.outputs.package_version }}
+        run: |
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLISH" != "true" ]; then
+            echo "### Test run: $PKG_VERSION is built and tested, nothing is published" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # The exact commit being built must pass the PR gate; unchanged and recovery runs skip it.
   ci-gate:
@@ -323,7 +339,7 @@ jobs:
 
   sign-and-publish:
     needs: [check-version, prepare-apt-repository]
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
+    if: needs.check-version.outputs.publish == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     environment: apt-publish
@@ -401,7 +417,7 @@ jobs:
 
   recover-stage:
     needs: check-version
-    if: needs.check-version.outputs.recover == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: needs.check-version.outputs.publish == 'true' && needs.check-version.outputs.recover == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -610,10 +626,18 @@ jobs:
           DEPLOY_STATUS: ${{ needs.deploy-status.result }}
           VERIFY_STATUS: ${{ needs.verify-status.result }}
           CI_GATE: ${{ needs.ci-gate.result }}
+          PUBLISH: ${{ needs.check-version.outputs.publish }}
+          BUILD_RESULT: ${{ needs.build.result }}
         run: |
           if [[ "$CI_GATE" == "failure" ]]; then
             echo "### Failed: the CI gate failed for this commit; nothing was built or published" >> "$GITHUB_STEP_SUMMARY"
             exit 1
+          elif [[ "$PUBLISH" != "true" ]]; then
+            if [[ " $RESULTS " == *" failure "* || " $RESULTS " == *" cancelled "* || "$BUILD_RESULT" != "success" ]]; then
+              echo "### Failed: the test run did not build and test cleanly; nothing was published" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "### Test run: built and tested, nothing published" >> "$GITHUB_STEP_SUMMARY"
           elif [[ " $RESULTS " == *" failure "* || " $RESULTS " == *" cancelled "* ]]; then
             echo "### Failed: the public state may already be DEPLOYED but is not confirmed as PUBLISHED; the next run recovers" >> "$GITHUB_STEP_SUMMARY"
             exit 1

@@ -208,7 +208,8 @@ def test_publish_recheck_receives_the_force_flag_of_the_run():
     check = workflow_job("check-version")
     recheck = workflow_job("sign-and-publish")
     expression = "${{ inputs.force_build && 'true' || 'false' }}"
-    assert expression in check
+    # Publishing runs have override_release set, so the check's forced value equals force_build.
+    assert "(inputs.force_build || !inputs.override_release)" in check
     assert f"FORCE_BUILD: {expression}" in recheck
     assert '--force "$FORCE_BUILD"' in recheck
 
