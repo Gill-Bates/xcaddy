@@ -1,7 +1,7 @@
 # .github
 
 ## Purpose
-CI/CD for `xcaddy`: `workflows/01-ci.yml` (PR gate, no secrets), `02-check-updates.yml` (daily check, dispatches build), `03-build.yml` (check, build, scan, sign, publish),
+CI/CD for `xcaddy`: `workflows/01-ci.yml` (pushes to main and PRs, no secrets), `02-check-updates.yml` (daily check, dispatches build), `03-build.yml` (check, build, scan, sign, publish),
 `04-security.yml` (weekly read-only rescan), Renovate policy and the actionlint runner-label list.
 
 ## Rules

@@ -52,7 +52,7 @@ Upgrade with `sudo apt update && sudo apt upgrade`. The package replaces the off
 - Idempotent: every run first compares the published state with the latest Caddy release and the build inputs. An unchanged
   run builds, uploads and releases nothing, and runs are serialized, so a queued run decides on what the previous one published.
 - Exception: `workflow_dispatch` with `force_build` deliberately publishes the next revision.
-- `01-ci.yml` checks pull requests; `04-security.yml` rescans the published packages weekly.
+- `01-ci.yml` checks every push to `main` and every pull request; `04-security.yml` rescans the published packages weekly.
 
 Pipeline details and conventions: [.github/AGENTS.md](.github/AGENTS.md).
 
