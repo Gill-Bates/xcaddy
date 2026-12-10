@@ -32,6 +32,13 @@ ID_RE = re.compile(
     r"CaddyModule\(\)\s+caddy\.ModuleInfo\s*\{\s*return\s+caddy\.ModuleInfo\{\s*ID:\s*\"([^\"]+)\""
 )
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+REQUIRED_MODULE_IDS = {
+    "github.com/hslatman/caddy-crowdsec-bouncer": [
+        "crowdsec",
+        "http.handlers.crowdsec",
+        "http.handlers.appsec",
+    ],
+}
 
 
 def escape_path(path: str) -> str:
@@ -111,7 +118,7 @@ def resolve(entry: str) -> dict[str, Any]:
     root_ids, any_ids = module_ids(files, prefix)
     if not any_ids:
         raise ScriptError(f"{entry}: no Caddy module ID found in the module sources")
-    return {
+    row = {
         "module": module,
         "requested": entry,
         "version": version,
@@ -120,6 +127,9 @@ def resolve(entry: str) -> dict[str, Any]:
         "module_ids": root_ids,
         "module_ids_any": any_ids,
     }
+    if module in REQUIRED_MODULE_IDS:
+        row["module_ids_required"] = REQUIRED_MODULE_IDS[module]
+    return row
 
 
 def load_lock(path: Path) -> dict[str, Any]:

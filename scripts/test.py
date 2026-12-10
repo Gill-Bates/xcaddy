@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 import publish
+from build import missing_modules
 from common import (
     ScriptError,
     host_arch,
@@ -67,14 +68,10 @@ def check_installed(version: str, check_binary: bool) -> None:
                 encoding="utf-8"
             )
         )
-        for module in lock["modules"]:
-            required = set(module["module_ids"])
-            alternatives = set(module["module_ids_any"])
-            expect(required <= modules, f"required modules are present for {module['module']}")
-            expect(
-                not alternatives or bool(alternatives & modules),
-                f"module ID is present for {module['module']}",
-            )
+        problems = missing_modules(lock["modules"], modules)
+        expect(not problems, "required Caddy module IDs are present")
+        if problems:
+            raise ScriptError("module verification failed: " + "; ".join(problems))
     if systemd_running():
         expect(
             run(["systemctl", "is-active", "--quiet", "caddy"], check=False).returncode == 0,

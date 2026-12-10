@@ -15,7 +15,7 @@ from build import (
     verify_lock,
 )
 from common import ScriptError
-from lock import locked_modules
+from lock import REQUIRED_MODULE_IDS, locked_modules
 
 ROWS = [
     {
@@ -30,6 +30,7 @@ ROWS = [
         "version": "v0.15.0",
         "sum": "h1:bbb",
         "module_ids": [],
+        "module_ids_required": ["crowdsec", "http.handlers.crowdsec", "http.handlers.appsec"],
         "module_ids_any": ["crowdsec", "http.handlers.crowdsec"],
     },
 ]
@@ -56,11 +57,22 @@ def test_checksum_or_version_drift_fails_the_build():
 
 
 def test_module_ids_are_checked_against_list_modules():
-    assert missing_modules(ROWS, {"http.handlers.rate_limit", "crowdsec"}) == []
+    installed = {
+        "http.handlers.rate_limit",
+        "crowdsec",
+        "http.handlers.crowdsec",
+        "http.handlers.appsec",
+    }
+    assert missing_modules(ROWS, installed) == []
+    assert missing_modules(
+        ROWS, {"http.handlers.rate_limit", "crowdsec", "http.handlers.crowdsec"}
+    ) == ["github.com/b/bouncer: http.handlers.appsec missing"]
     assert missing_modules(ROWS, {"crowdsec"}) == [
-        "github.com/a/rate: http.handlers.rate_limit missing"
+        "github.com/a/rate: http.handlers.rate_limit missing",
+        "github.com/b/bouncer: http.handlers.crowdsec missing",
+        "github.com/b/bouncer: http.handlers.appsec missing",
     ]
-    assert len(missing_modules(ROWS, {"http.handlers.rate_limit"})) == 1
+    assert len(missing_modules(ROWS, {"http.handlers.rate_limit"})) == 3
 
 
 def test_build_uses_only_locked_versions():
@@ -133,5 +145,24 @@ def test_unlocked_transitive_modules_do_not_fail_the_lock_check():
 
 def test_every_missing_module_is_reported_at_once():
     problems = missing_modules(ROWS, set())
-    assert [p.split(":")[0] for p in problems] == ["github.com/a/rate", "github.com/b/bouncer"]
-    assert missing_modules(ROWS, {"http.handlers.crowdsec", "http.handlers.rate_limit"}) == []
+    assert [p.split(":")[0] for p in problems] == [
+        "github.com/a/rate",
+        "github.com/b/bouncer",
+        "github.com/b/bouncer",
+        "github.com/b/bouncer",
+    ]
+    installed = {
+        "http.handlers.crowdsec",
+        "http.handlers.rate_limit",
+        "crowdsec",
+        "http.handlers.appsec",
+    }
+    assert missing_modules(ROWS, installed) == []
+
+
+def test_lock_metadata_requires_crowdsec_appsec_handlers():
+    assert REQUIRED_MODULE_IDS["github.com/hslatman/caddy-crowdsec-bouncer"] == [
+        "crowdsec",
+        "http.handlers.crowdsec",
+        "http.handlers.appsec",
+    ]

@@ -58,11 +58,13 @@ def missing_modules(rows: list[dict[str, Any]], listed: set[str]) -> list[str]:
     """Every root-package module ID must be listed; without root IDs at least one ID must be."""
     problems = []
     for row in rows:
-        required = row["module_ids"] or []
+        required = row["module_ids"] + row.get("module_ids_required", [])
         if required:
             problems += [f"{row['module']}: {m} missing" for m in required if m not in listed]
-        elif not listed & set(row["module_ids_any"]):
-            problems.append(f"{row['module']}: none of {row['module_ids_any']} listed")
+        elif not row.get("module_ids_required"):
+            alternatives = set(row["module_ids_any"])
+            if not listed & alternatives:
+                problems.append(f"{row['module']}: none of {sorted(alternatives)} listed")
     return problems
 
 
