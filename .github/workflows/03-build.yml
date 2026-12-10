@@ -620,9 +620,17 @@ jobs:
           python3 scripts/release_notes.py --package-version "$PKG_VERSION" --caddy-version "$CADDY_VERSION" \
             --inputs-hash "$INPUTS_HASH" --run-url "$RUN_URL" --out notes.md
           assets=(bundle/*.deb bundle/SHA256SUMS-*)
-          if gh release view "$tag" > /dev/null 2>&1; then
-            gh release edit "$tag" --title "xcaddy $PKG_VERSION" --notes-file notes.md 2> err.txt \
-              && gh release upload "$tag" "${assets[@]}" --clobber 2>> err.txt || failed=1
+          # An existing release with all assets is final; a repeat or re-run changes nothing.
+          if gh release view "$tag" --json assets --jq '.assets[].name' > existing.txt 2> err.txt; then
+            missing=()
+            for f in "${assets[@]}"; do
+              grep -qxF "$(basename "$f")" existing.txt || missing+=("$f")
+            done
+            if [ "${#missing[@]}" -eq 0 ]; then
+              echo "Release $tag is already complete; nothing to do"
+            else
+              gh release upload "$tag" "${missing[@]}" 2> err.txt || failed=1
+            fi
           else
             gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --title "xcaddy $PKG_VERSION" \
               --notes-file notes.md 2> err.txt || failed=1

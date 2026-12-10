@@ -614,6 +614,22 @@ def test_the_github_release_follows_a_proven_publication_with_a_contents_only_sc
     assert "secrets.RELEASE_TOKEN != '' && secrets.RELEASE_TOKEN || github.token" in json.dumps(job)
 
 
+def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary():
+    jobs = _load_workflow("03-build.yml")["jobs"]
+    # The only unconditional gates: build (should_build) and recover-stage (recover).
+    assert "should_build == 'true'" in jobs["build"]["if"]
+    assert "recover == 'true'" in jobs["recover-stage"]["if"]
+    roots = {"check-version", "build", "recover-stage", "summary"}
+    for name, job in jobs.items():
+        if name in roots:
+            continue
+        condition = str(job.get("if", ""))
+        if "always()" in condition or "!cancelled()" in condition:
+            assert SUCCESS_TERM.search(condition), f"{name} can run without a published package"
+        else:
+            assert _needs(job), f"{name} has no gate"
+
+
 def test_release_notes_name_version_upstream_modules_and_run():
     import release_notes
 
