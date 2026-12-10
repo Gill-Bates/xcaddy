@@ -14,6 +14,9 @@ import json
 import os
 import re
 import subprocess
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -246,8 +249,19 @@ def _asset_sha256(repository: str, asset: dict[str, Any]) -> str | None:
     return hashlib.sha256(proc.stdout).hexdigest()
 
 
+RELEASE_JQ = "{id, tag_name, draft, assets: [.assets[] | {id, name, digest}]}"
+UPLOAD_URL = (
+    "https://uploads.github.com/repos/{repository}/releases/{release_id}/assets?name={name}"
+)
+
+
+def _api(repository: str, method: str, path: str, *extra: str) -> str:
+    return _gh("api", "-X", method, f"repos/{repository}/{path}", *extra)
+
+
 def list_releases(repository: str) -> list[dict[str, Any]]:
-    jq = ".[] | {id, tag_name, draft, assets: [.assets[] | {id, name, digest}]}"
+    """Discovery only: the list can lag behind a write, so a release is addressed by id after it."""
+    jq = ".[] | " + RELEASE_JQ
     out = _gh("api", "--paginate", f"repos/{repository}/releases", "--jq", jq)
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
@@ -257,6 +271,18 @@ def find_release(releases: list[dict[str, Any]], tag: str) -> dict[str, Any] | N
     if len(matches) > 1:
         raise ScriptError(f"{len(matches)} releases exist for {tag}; clean up manually")
     return matches[0] if matches else None
+
+
+def get_release(repository: str, release_id: int, attempts: int = 5) -> dict[str, Any]:
+    """Read one release by id; only a 404 is retried, as GitHub can lag right after a write."""
+    for attempt in range(attempts):
+        try:
+            return json.loads(_api(repository, "GET", f"releases/{release_id}", "--jq", RELEASE_JQ))
+        except ScriptError as exc:
+            if "404" not in str(exc) or attempt == attempts - 1:
+                raise
+            time.sleep(2**attempt)
+    raise AssertionError("unreachable")
 
 
 def _state(repository: str, release: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -270,6 +296,36 @@ def _state(repository: str, release: dict[str, Any] | None) -> dict[str, Any] | 
     }
 
 
+def _upload_asset(repository: str, release_id: int, name: str, path: Path) -> None:
+    """Upload by release id; `gh release upload` resolves a draft through the lagging list."""
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise ScriptError("GH_TOKEN is required to upload release assets")
+    url = UPLOAD_URL.format(
+        repository=repository, release_id=release_id, name=urllib.parse.quote(name, safe="")
+    )
+    request = urllib.request.Request(
+        url,
+        data=path.read_bytes(),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/octet-stream",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300):
+            pass
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            raise ScriptError(DENIED_HINT) from exc
+        raise ScriptError(f"uploading {name} failed: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise ScriptError(f"uploading {name} failed: {exc}") from exc
+
+
 def publish_release(
     repository: str,
     package_version: str,
@@ -280,29 +336,33 @@ def publish_release(
 ) -> str:
     """Draft first, upload what is missing, verify, then publish; a complete one is untouched."""
     tag = tag_of(package_version)
-    releases = list_releases(repository)
-    state = _state(repository, find_release(releases, tag))
+    state = _state(repository, find_release(list_releases(repository), tag))
     action = plan_release(state, expected)
     if action == "noop":
         return "unchanged"
     title = f"xcaddy {package_version}"
     if action == "create":
-        _gh("release", "create", tag, "--draft", "--target", target, "--title", title,
-            "--notes-file", str(notes))  # fmt: skip
-        state = _state(repository, find_release(list_releases(repository), tag))
-        if state is None:
-            raise ScriptError(f"draft release {tag} was not created")
+        created = json.loads(
+            _api(repository, "POST", "releases", "-f", f"tag_name={tag}",
+                 "-f", f"target_commitish={target}", "-f", f"name={title}",
+                 "-F", f"body=@{notes}", "-F", "draft=true", "--jq", RELEASE_JQ)
+        )  # fmt: skip
+        release_id = created["id"]
     else:
-        _gh("release", "edit", tag, "--title", title, "--notes-file", str(notes))
-    if state is None:
-        raise ScriptError(f"release {tag} vanished while it was completed")
+        assert state is not None
+        release_id = state["id"]
+        _api(repository, "PATCH", f"releases/{release_id}", "-f", f"name={title}",
+             "-F", f"body=@{notes}")  # fmt: skip
+    state = _state(repository, get_release(repository, release_id))
+    assert state is not None
     for asset in state["raw"]:
-        if asset["name"] not in expected:
-            _gh("api", "-X", "DELETE", f"repos/{repository}/releases/assets/{asset['id']}")
-    wanted = [n for n, sha in expected.items() if state["assets"].get(n) != sha]
-    if wanted:
-        _gh("release", "upload", tag, *[str(assets_dir / n) for n in wanted], "--clobber")
-    checked = _state(repository, find_release(list_releases(repository), tag))
+        if state["assets"][asset["name"]] != expected.get(asset["name"]):
+            _api(repository, "DELETE", f"releases/assets/{asset['id']}")
+            del state["assets"][asset["name"]]
+    for name, sha in expected.items():
+        if state["assets"].get(name) != sha:
+            _upload_asset(repository, release_id, name, assets_dir / name)
+    checked = _state(repository, get_release(repository, release_id))
     if checked is None or checked["assets"] != expected:
         raise ScriptError(f"draft release {tag} does not hold the expected assets; left as draft")
     others = [
@@ -311,9 +371,9 @@ def publish_release(
         if not r["draft"] and PACKAGE_VERSION_RE.fullmatch(r["tag_name"].removeprefix("v"))
     ]
     latest = "true" if is_newest(package_version, others) else "false"
-    _gh("api", "-X", "PATCH", f"repos/{repository}/releases/{checked['id']}",
-        "-F", "draft=false", "-f", f"make_latest={latest}")  # fmt: skip
-    final = _state(repository, find_release(list_releases(repository), tag))
+    _api(repository, "PATCH", f"releases/{release_id}", "-F", "draft=false",
+         "-f", f"make_latest={latest}")  # fmt: skip
+    final = _state(repository, get_release(repository, release_id))
     if final is None or final["draft"] or final["assets"] != expected:
         raise ScriptError(f"release {tag} is not published with the expected assets")
     return "created" if action == "create" else "completed"

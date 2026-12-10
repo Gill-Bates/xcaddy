@@ -4,7 +4,9 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
+import ast
 import copy
+import hashlib
 import json
 import re
 import shutil
@@ -1184,3 +1186,293 @@ def test_release_notes_cover_summary_install_modules_scan_upstream_and_checksums
         "`+` in the APT filename written as `.`",
     ):
         assert part in notes
+
+
+class _FakeGitHub:
+    """GitHub's releases API where the list endpoint lags: it never shows a just-created draft."""
+
+    def __init__(self, gr, monkeypatch, assets_dir, get_404s=0):
+        self.releases = {}
+        self.listed = set()
+        self.calls = []
+        self.get_404s = get_404s
+        self.next_id = 100
+        monkeypatch.setattr(gr, "_gh", self.gh)
+        monkeypatch.setattr(gr, "_upload_asset", self.upload)
+        monkeypatch.setattr(gr.time, "sleep", lambda _s: None)
+        self.assets_dir = assets_dir
+
+    def seed(self, tag, *, draft, assets=()):
+        release = {"id": self.next_id, "tag_name": tag, "draft": draft, "assets": []}
+        self.next_id += 1
+        self.releases[release["id"]] = release
+        self.listed.add(release["id"])
+        for name, content in assets:
+            self.add_asset(release["id"], name, content)
+        return release["id"]
+
+    def add_asset(self, release_id, name, content):
+        digest = "sha256:" + hashlib.sha256(content).hexdigest()
+        asset = {"id": self.next_id, "name": name, "digest": digest}
+        self.next_id += 1
+        self.releases[release_id]["assets"].append(asset)
+
+    def upload(self, _repository, release_id, name, path):
+        self.calls.append(("UPLOAD", release_id, name))
+        self.add_asset(release_id, name, path.read_bytes())
+
+    def gh(self, *args):
+        if args[:2] == ("api", "--paginate"):
+            return "".join(json.dumps(self.releases[i]) + "\n" for i in sorted(self.listed))
+        method, path, extra = args[2], args[3].split("/", 3)[3], args[4:]
+        self.calls.append((method, path, extra))
+        if method == "POST":
+            tag = next(v.split("=", 1)[1] for v in extra if v.startswith("tag_name="))
+            release_id = self.seed(tag, draft=True)
+            self.listed.discard(release_id)
+            return json.dumps(self.releases[release_id])
+        if path.startswith("releases/assets/"):
+            asset_id = int(path.rsplit("/", 1)[1])
+            for release in self.releases.values():
+                release["assets"] = [a for a in release["assets"] if a["id"] != asset_id]
+            return ""
+        release = self.releases[int(path.rsplit("/", 1)[1])]
+        if method == "PATCH" and "draft=false" in extra:
+            release["draft"] = False
+            self.listed.add(release["id"])
+        if method == "GET" and self.get_404s:
+            self.get_404s -= 1
+            raise ScriptError("gh api failed: HTTP 404 Not Found")
+        return json.dumps(release)
+
+
+@pytest.fixture
+def release_files(tmp_path):
+    import github_release as gr
+
+    version = "2.10.2+xcaddy.1"
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    debs = {}
+    for arch, fill in zip(ARCHS, ("a", "b"), strict=True):
+        name = gr.deb_name(version, arch)
+        content = fill.encode() * 64
+        (assets_dir / gr.asset_name(name)).write_bytes(content)
+        debs[name] = hashlib.sha256(content).hexdigest()
+    (assets_dir / gr.CHECKSUMS).write_text(gr.checksums_text(debs), encoding="utf-8")
+    notes = tmp_path / "notes.md"
+    notes.write_text("notes", encoding="utf-8")
+    expected = gr.expected_assets(debs, sha256_file(assets_dir / gr.CHECKSUMS))
+    return version, assets_dir, notes, expected
+
+
+def test_a_fresh_draft_is_addressed_by_id_although_the_list_does_not_show_it_yet(
+    monkeypatch, release_files
+):
+    import github_release as gr
+
+    version, assets_dir, notes, expected = release_files
+    fake = _FakeGitHub(gr, monkeypatch, assets_dir, get_404s=2)
+    fake.seed("v2.10.1+xcaddy.3", draft=False)
+    outcome = gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40)
+    assert outcome == "created"
+    created = next(r for r in fake.releases.values() if r["tag_name"] == f"v{version}")
+    assert created["tag_name"] == f"v{version}" and not created["draft"]
+    assert sorted(a["name"] for a in created["assets"]) == sorted(expected)
+    assert [c[0] for c in fake.calls].count("POST") == 1
+    assert (
+        "PATCH",
+        f"releases/{created['id']}",
+        ("-F", "draft=false", "-f", "make_latest=true"),
+    ) in fake.calls
+
+
+def test_a_persistent_404_after_creation_is_an_error_not_a_retry_loop(monkeypatch, release_files):
+    import github_release as gr
+
+    version, assets_dir, notes, expected = release_files
+    _FakeGitHub(gr, monkeypatch, assets_dir, get_404s=99)
+    with pytest.raises(ScriptError, match="404"):
+        gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40)
+
+
+def test_an_existing_asset_less_draft_is_completed_and_a_stale_asset_replaced(
+    monkeypatch, release_files
+):
+    import github_release as gr
+
+    version, assets_dir, notes, expected = release_files
+    fake = _FakeGitHub(gr, monkeypatch, assets_dir)
+    release_id = fake.seed(f"v{version}", draft=True, assets=[("stale.txt", b"x")])
+    outcome = gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40)
+    assert outcome == "completed"
+    release = fake.releases[release_id]
+    assert not release["draft"]
+    assert sorted(a["name"] for a in release["assets"]) == sorted(expected)
+    assert not [c for c in fake.calls if c[0] == "POST"]
+    assert any(c[0] == "PATCH" and "-F" in c[2] for c in fake.calls)
+    uploaded = {c[2] for c in fake.calls if c[0] == "UPLOAD"}
+    assert uploaded == set(expected)
+    assert all(re.fullmatch(r"[A-Za-z0-9._-]+", name) for name in uploaded)
+
+
+def test_a_complete_published_release_is_left_untouched(monkeypatch, release_files):
+    import github_release as gr
+
+    version, assets_dir, notes, expected = release_files
+    fake = _FakeGitHub(gr, monkeypatch, assets_dir)
+    fake.seed(
+        f"v{version}",
+        draft=False,
+        assets=[(n, (assets_dir / n).read_bytes()) for n in expected],
+    )
+    assert gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40) == "unchanged"
+    assert fake.calls == []
+
+
+def _can_run(jobs, name, *, heal, memo=None):
+    """Whether a job runs in a publishing run with nothing to build or recover."""
+    memo = {} if memo is None else memo
+    if name in memo:
+        return memo[name]
+    memo[name] = False
+    job = jobs[name]
+    needs_ok = all(_can_run(jobs, n, heal=heal, memo=memo) for n in _needs(job))
+    condition = job.get("if")
+    if name == "check-version":
+        result = True
+    elif condition is None:
+        result = needs_ok
+    else:
+        expr = re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", condition.strip())
+        status_function = "always()" in expr or "!cancelled()" in expr
+        expr = SUCCESS_TERM.sub(
+            lambda m: str(_can_run(jobs, m.group(1), heal=heal, memo=memo)), expr
+        )
+        expr = expr.replace("needs.check-version.outputs.heal_release == 'true'", str(heal))
+        expr = re.sub(
+            r"needs\.check-version\.outputs\.(should_build|recover) == 'true'", "False", expr
+        )
+        expr = expr.replace("needs.check-version.outputs.publish == 'true'", "True")
+        expr = expr.replace(DEFAULT_BRANCH_GATE, "True").replace(
+            "github.event_name != 'pull_request'", "True"
+        )
+        expr = expr.replace("always()", "True").replace("!cancelled()", "True")
+        tree = ast.parse(expr.replace("&&", " and ").replace("||", " or "), mode="eval")
+        result = _truth(tree.body) and (status_function or needs_ok)
+    memo[name] = result
+    return result
+
+
+def _truth(node):
+    if isinstance(node, ast.BoolOp):
+        parts = [_truth(v) for v in node.values]
+        return all(parts) if isinstance(node.op, ast.And) else any(parts)
+    assert isinstance(node, ast.Constant), ast.dump(node)
+    return bool(node.value)
+
+
+def test_a_heal_only_run_completes_the_release_without_building_signing_or_deploying():
+    jobs = _load_workflow("03-build.yml")["jobs"]
+    ran = {n for n in jobs if n != "summary" and _can_run(jobs, n, heal=True)}
+    assert ran == {"check-version", "verify-status", "github-release"}
+    assert jobs["github-release"]["permissions"] == {"contents": "write"}
+    assert jobs["check-version"]["permissions"] == {"contents": "read"}
+    assert "outputs.heal_release == 'true'" in jobs["verify-status"]["if"]
+
+
+def test_an_unchanged_run_with_a_complete_release_skips_the_release_job():
+    jobs = _load_workflow("03-build.yml")["jobs"]
+    ran = {n for n in jobs if n != "summary" and _can_run(jobs, n, heal=False)}
+    assert ran == {"check-version"}
+
+
+@pytest.mark.parametrize(
+    ("env", "complete", "heal"),
+    [
+        ({"PUBLISH": "true", "SHOULD_BUILD": "false", "RECOVER": "false"}, "false", "true"),
+        ({"PUBLISH": "true", "SHOULD_BUILD": "false", "RECOVER": "false"}, "true", "false"),
+        ({"PUBLISH": "false", "SHOULD_BUILD": "true", "RECOVER": "false"}, "false", "false"),
+        ({"PUBLISH": "true", "SHOULD_BUILD": "true", "RECOVER": "false"}, "false", "false"),
+        ({"PUBLISH": "true", "SHOULD_BUILD": "false", "RECOVER": "true"}, "false", "false"),
+    ],
+)
+def test_only_an_unchanged_publishing_run_without_a_complete_release_heals(
+    tmp_path, env, complete, heal
+):
+    step = next(
+        s
+        for s in _load_workflow("03-build.yml")["jobs"]["check-version"]["steps"]
+        if s.get("id") == "heal"
+    )
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "python3").write_text(f"#!/bin/sh\necho {complete}\n", encoding="utf-8")
+    (stub / "python3").chmod(0o755)
+    output = tmp_path / "out"
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step["run"]],
+        env={
+            **env,
+            "PATH": f"{stub}:/usr/bin:/bin",
+            "PKG_VERSION": "2.10.2+xcaddy.1",
+            "REPOSITORY": "o/r",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8") == f"heal_release={heal}\n"
+
+
+@pytest.mark.parametrize(
+    ("release", "code", "outcome"),
+    [
+        ("success", 0, "GitHub Release completed for already published 2.10.2+xcaddy.1"),
+        ("failure", 1, "already published, but its GitHub Release could not be completed"),
+    ],
+)
+def test_the_summary_reports_a_heal_only_run(tmp_path, release, code, outcome):
+    returncode, text = _run_summary(
+        tmp_path,
+        SHOULD_BUILD="false",
+        RECOVER="false",
+        RESULTS=f"success skipped skipped success {release}",
+        DEPLOY_STATUS="skipped",
+        VERIFY_STATUS="success",
+        RELEASE_RESULT=release,
+        PUBLISH="true",
+        HEAL="true",
+        PKG_VERSION="2.10.2+xcaddy.1",
+        BUILD_RESULT="skipped",
+    )
+    assert returncode == code
+    assert outcome in text
+
+
+def test_release_completeness_counts_only_a_published_release_with_all_assets(monkeypatch):
+    import check_version as cv
+    import github_release as gr
+
+    manifest = _manifest()
+    version = manifest["package_version"]
+    names = [gr.asset_name(n) for n in gr.expected_debs(manifest, version)] + [gr.CHECKSUMS]
+
+    def answer(returncode, stdout="", stderr=""):
+        proc = subprocess.CompletedProcess([], returncode, stdout, stderr)
+        monkeypatch.setattr(cv, "run", lambda *_a, **_k: proc)
+
+    answer(0, json.dumps({"draft": False, "assets": names}))
+    assert cv.release_complete("o/r", version, manifest)
+    answer(0, json.dumps({"draft": True, "assets": names}))
+    assert not cv.release_complete("o/r", version, manifest)
+    answer(0, json.dumps({"draft": False, "assets": names[:2]}))
+    assert not cv.release_complete("o/r", version, manifest)
+    answer(1, stderr="gh: Not Found (HTTP 404)")
+    assert not cv.release_complete("o/r", version, manifest)
+    answer(1, stderr="gh: Bad credentials (HTTP 401)")
+    with pytest.raises(ScriptError, match="cannot read"):
+        cv.release_complete("o/r", version, manifest)

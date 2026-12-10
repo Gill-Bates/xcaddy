@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import github_release
 import toolchain
 from common import (
     VERSION_RE,
@@ -26,6 +27,7 @@ from common import (
     dpkg_compare,
     repo_root,
     require_tools,
+    run,
     run_main,
     set_output,
     write_summary,
@@ -179,6 +181,28 @@ def decide(
     return Decision(False, "unchanged", latest, s_rev)
 
 
+def release_complete(repository: str, package_version: str, manifest: dict[str, Any]) -> bool:
+    """True when a published GitHub Release for the version holds the expected asset names.
+
+    The tags endpoint lists no draft, so a leftover draft counts as missing.
+    """
+    debs = github_release.expected_debs(manifest, package_version)
+    wanted = {github_release.asset_name(n) for n in debs} | {github_release.CHECKSUMS}
+    tag = github_release.tag_of(package_version)
+    proc = run(
+        ["gh", "api", f"repos/{repository}/releases/tags/{tag}", "--jq",
+         "{draft, assets: [.assets[].name]}"],
+        check=False,
+    )  # fmt: skip
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        if "404" in detail or "Not Found" in detail:
+            return False
+        raise ScriptError(f"cannot read the GitHub Release {tag}: {detail[-500:]}")
+    release = json.loads(proc.stdout)
+    return not release["draft"] and set(release["assets"]) == wanted
+
+
 def load_state(path: Path | None) -> dict[str, Any] | None:
     if path is None or not path.is_file() or path.stat().st_size == 0:
         return None
@@ -205,6 +229,10 @@ def main() -> int:
     p_dec.add_argument("--inputs-hash", required=True)
     p_dec.add_argument("--force", choices=["true", "false"], default="false")
     p_dec.add_argument("--expect-package-version", help="fail when the decision differs")
+    p_rel = sub.add_parser("release-state")
+    p_rel.add_argument("--manifest", type=Path, required=True)
+    p_rel.add_argument("--package-version", required=True)
+    p_rel.add_argument("--repository", required=True)
     ns = parser.parse_args()
 
     if ns.command == "latest":
@@ -218,6 +246,12 @@ def main() -> int:
         print(latest_stable(releases))
     elif ns.command == "inputs-hash":
         print(inputs_hash(repo_root()))
+    elif ns.command == "release-state":
+        require_tools("gh")
+        manifest = load_state(ns.manifest)
+        if manifest is None:
+            raise ScriptError(f"manifest {ns.manifest} is missing or empty")
+        print(str(release_complete(ns.repository, ns.package_version, manifest)).lower())
     else:
         require_tools("dpkg")
         result = decide(
