@@ -64,6 +64,16 @@
             ],
             "depNameTemplate": "rhysd/actionlint",
             "datasourceTemplate": "github-releases"
+        },
+        {
+            "customType": "regex",
+            "description": "zizmor version pinned in 01-ci.yml",
+            "managerFilePatterns": ["/^\\.github/workflows/01-ci\\.yml$/"],
+            "matchStrings": [
+                "ZIZMOR_VERSION: (?<currentValue>[0-9.]+)"
+            ],
+            "depNameTemplate": "zizmor",
+            "datasourceTemplate": "pypi"
         }
     ]
 }

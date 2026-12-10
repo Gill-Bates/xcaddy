@@ -37,6 +37,8 @@ REQUIRED_INPUTS = ("packaging", "config", "apt", ".github", "scripts", "tests", 
 CANARY_DIR = Path("tests") / "fixtures" / "trivy-canary"
 EXPECTED_MISCONFIG_IDS = frozenset({"DS-0002", "DS002", "AVD-DS-0002"})
 SECRET_CANARY_RULE = "github-pat"
+# Always passed explicitly: Trivy would otherwise look in the working directory only.
+IGNORE_FILE = repo_root() / ".trivyignore"
 
 
 def load_report(path: Path) -> dict[str, Any]:
@@ -53,12 +55,26 @@ def load_report(path: Path) -> dict[str, Any]:
     return data
 
 
+def unfixed_vulnerabilities(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Vulnerabilities without a fixed version: reported, never blocking (user-approved)."""
+    return [
+        v
+        for result in report.get("Results") or []
+        for v in result.get("Vulnerabilities") or []
+        if not v.get("FixedVersion")
+    ]
+
+
 def count_findings(report: dict[str, Any]) -> Counter[str]:
+    """Blocking-scope counts; the report itself keeps every finding, unfixed ones included."""
     counts: Counter[str] = Counter()
     for result in report.get("Results") or []:
-        for key in ("Vulnerabilities", "Secrets"):
-            for item in result.get(key) or []:
+        # Equivalent of --ignore-unfixed, applied here so the full report keeps the unfixed ones.
+        for item in result.get("Vulnerabilities") or []:
+            if item.get("FixedVersion"):
                 counts[str(item.get("Severity", "UNKNOWN")).upper()] += 1
+        for item in result.get("Secrets") or []:
+            counts[str(item.get("Severity", "UNKNOWN")).upper()] += 1
         for item in result.get("Misconfigurations") or []:
             if item.get("Status", "FAIL") == "FAIL":
                 counts[str(item.get("Severity", "UNKNOWN")).upper()] += 1
@@ -71,8 +87,15 @@ def evaluate(paths: list[Path]) -> tuple[bool, str]:
         raise ScriptError("no reports given")
     lines = ["| Report | " + " | ".join(SEVERITIES) + " |", "|---|" + "---|" * len(SEVERITIES)]
     blocked: list[str] = []
+    unfixed: list[str] = []
     for path in paths:
-        counts = count_findings(load_report(path))
+        data = load_report(path)
+        unfixed += [
+            f"{path.name}: {v.get('VulnerabilityID', '?')} ({v.get('Severity', 'UNKNOWN')}, "
+            f"{v.get('PkgName', '?')})"
+            for v in unfixed_vulnerabilities(data)
+        ]
+        counts = count_findings(data)
         lines.append(f"| {path.name} | " + " | ".join(str(counts[s]) for s in SEVERITIES) + " |")
         if any(counts[s] for s in BLOCKING):
             blocked.append(path.name)
@@ -81,7 +104,14 @@ def evaluate(paths: list[Path]) -> tuple[bool, str]:
         if blocked
         else "**Gate passed**: no CRITICAL or HIGH findings (MEDIUM and LOW are documented only)"
     )
-    return not blocked, f"### Trivy gate\n\n{verdict}\n\n" + "\n".join(lines) + "\n"
+    text = f"### Trivy gate\n\n{verdict}\n\n" + "\n".join(lines) + "\n"
+    if unfixed:
+        text += (
+            f"\n#### Unfixed vulnerabilities ({len(unfixed)}, reported, not blocking)\n\n"
+            + "\n".join(f"- {u}" for u in unfixed)
+            + "\n"
+        )
+    return not blocked, text
 
 
 def require_go_modules(report: Path) -> None:
@@ -171,6 +201,8 @@ def trivy_scan(kind: str, target: Path, report: Path) -> None:
             "json",
             "--output",
             report,
+            "--ignorefile",
+            IGNORE_FILE,
             "--exit-code",
             "0",
             "--quiet",

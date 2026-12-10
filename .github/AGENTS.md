@@ -7,7 +7,8 @@ CI/CD for `xcaddy`: `workflows/01-ci.yml` (PR gate, no secrets), `02-check-updat
 ## Rules
 - Every third-party action is pinned to a full commit SHA with a version comment; verify new SHAs with `gh api repos/<owner>/<repo>/commits/<sha>`.
 - Signing secrets and repository writes only in `sign-and-publish` and `confirm-published` (environment `apt-publish`, `main` only); Pages deployment only in `deploy-pages` and `deploy-status` (environment `github-pages`). `recover-stage` alone holds `actions: read` to recover `release-bundle`; never `pull_request_target`.
-- No `continue-on-error`, no Trivy ignore file, no weakened gate to get green. Exceptions need the user's agreement.
+- No `continue-on-error`, no weakened gate to get green. Exceptions need the user's agreement. The versioned `.trivyignore` stays empty (a test asserts it) and is passed to every Trivy scan.
+- Agreed exception: unfixed vulnerabilities in the `.deb` scans do not block (`trivy_gate.py` evaluates `FixedVersion`; the full report and the gate summary list them). CRITICAL/HIGH with a fix, secrets and misconfigurations stay blocking.
 - Script logic is Python (standard library) in `scripts/`; Bash only in `packaging/` maintainer scripts and one-line workflow calls.
 - Versions of Go, xcaddy and Trivy live in `scripts/toolchain.py` (Renovate regex manager); module pins in `config/modules.txt`.
 - Agents do not push, tag or publish; the user does.

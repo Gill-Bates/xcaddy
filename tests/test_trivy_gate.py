@@ -29,8 +29,8 @@ def report(tmp_path, name, results=None, **extra):
     return path
 
 
-def vuln(sev):
-    return {"Vulnerabilities": [{"Severity": sev}]}
+def vuln(sev, fixed="1.2.3"):
+    return {"Vulnerabilities": [{"Severity": sev, "FixedVersion": fixed}]}
 
 
 def test_clean_report_passes(tmp_path):
@@ -44,6 +44,43 @@ def test_critical_and_high_block(tmp_path, sev):
     passed, text = evaluate([report(tmp_path, "a.json", [vuln(sev)])])
     assert not passed
     assert "a.json" in text
+
+
+@pytest.mark.parametrize("sev", ["CRITICAL", "HIGH"])
+def test_unfixed_vulnerabilities_are_reported_but_do_not_block(tmp_path, sev):
+    item = {"VulnerabilityID": "CVE-1", "PkgName": "libx", "Severity": sev}
+    passed, text = evaluate([report(tmp_path, "a.json", [{"Vulnerabilities": [item]}])])
+    assert passed
+    assert "CVE-1" in text and "not blocking" in text
+
+
+def test_a_fixed_finding_blocks_even_next_to_unfixed_ones(tmp_path):
+    unfixed = {"VulnerabilityID": "CVE-1", "Severity": "HIGH"}
+    mixed = [{"Vulnerabilities": [unfixed, {"Severity": "HIGH", "FixedVersion": "2"}]}]
+    assert not evaluate([report(tmp_path, "a.json", mixed)])[0]
+
+
+def test_unfixed_handling_leaves_secrets_and_misconfigurations_strict(tmp_path):
+    secret = {"Secrets": [{"Severity": "HIGH"}]}  # no FixedVersion by nature
+    assert not evaluate([report(tmp_path, "s.json", [secret])])[0]
+
+
+def test_trivyignore_stays_empty_and_is_passed_to_every_scan(tmp_path, monkeypatch):
+    import trivy_gate
+
+    entries = [
+        line
+        for line in trivy_gate.IGNORE_FILE.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert entries == [], "an ignore entry is a check exception that needs the user's agreement"
+    seen = []
+    monkeypatch.setattr(trivy_gate, "require_tools", lambda *_: None)
+    monkeypatch.setattr(trivy_gate, "run", lambda cmd, **_: seen.append([str(c) for c in cmd]))
+    monkeypatch.setattr(trivy_gate, "load_report", lambda _: {})
+    trivy_gate.trivy_scan("rootfs", tmp_path, tmp_path / "r.json")
+    assert seen[0][seen[0].index("--ignorefile") + 1] == str(trivy_gate.IGNORE_FILE)
+    assert "--ignore-unfixed" not in seen[0]
 
 
 @pytest.mark.parametrize("sev", ["MEDIUM", "LOW"])
@@ -132,3 +169,12 @@ def test_source_scan_covers_tracked_sources_and_refuses_missing_inputs(tmp_path)
     subprocess.run(["git", "rm", "-q", "-f", "apt/f"], cwd=root, check=True)
     with pytest.raises(ScriptError, match="apt"):
         copy_scan_inputs(root, tmp_path / "dest2")
+
+
+def test_trivy_version_is_a_concrete_pin():
+    # The zizmor unpinned-tools exception on the setup-trivy steps relies on this.
+    import re
+
+    import toolchain
+
+    assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", toolchain.TRIVY_VERSION)

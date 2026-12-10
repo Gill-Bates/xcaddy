@@ -4,3 +4,4 @@
 github.com/hslatman/caddy-crowdsec-bouncer  # Blocks requests from IPs that CrowdSec flags; optional AppSec handler
 github.com/mholt/caddy-ratelimit  # Rate limiting for HTTP handlers
 github.com/ueffel/caddy-brotli  # Brotli response compression
+# github.com/corazawaf/coraza-caddy/v2@v2.6.2  # OWASP Coraza WAF (CRS-compatible); disabled, uncomment to build

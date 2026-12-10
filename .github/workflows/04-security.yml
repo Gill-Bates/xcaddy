@@ -33,7 +33,7 @@ jobs:
       - run: python3 scripts/toolchain.py >> "$GITHUB_ENV"
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
-          version: ${{ env.TRIVY_VERSION }}
+          version: ${{ env.TRIVY_VERSION }} # zizmor: ignore[unpinned-tools] concrete vX.Y.Z from scripts/toolchain.py
       - name: Scan the published package bytes (signed manifest checked against the pinned fingerprint)
         env:
           ARCH: ${{ matrix.arch }}
