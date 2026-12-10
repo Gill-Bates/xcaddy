@@ -5,8 +5,18 @@ run-name: 01 · Tests and quality checks (${{ github.event_name }})
 on:
   push:
     branches: [main]
+    paths: &code-paths
+      - "**"
+      - "!**/*.md"
+      - "!**/*.txt"
+      - "!**/.gitignore"
+      - "!LICENSE"
+      - "!.github/static/**"
+      # modules.txt is a build input; a later pattern overrides the *.txt exclusion.
+      - "config/modules.txt"
   pull_request:
     branches: [main]
+    paths: *code-paths
   workflow_dispatch:
   workflow_call:
     inputs:
