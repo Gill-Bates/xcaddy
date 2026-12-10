@@ -1,24 +1,42 @@
 # xcaddy
 
+<p>
+  <a href="https://github.com/Gill-Bates/xcaddy/actions/workflows/check-updates.yml"><img src="https://github.com/Gill-Bates/xcaddy/actions/workflows/check-updates.yml/badge.svg" alt="Check Updates"></a>
+  <a href="https://github.com/Gill-Bates/xcaddy/actions/workflows/build.yml"><img src="https://github.com/Gill-Bates/xcaddy/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+</p>
+
 Daily-checked, module-extended Caddy as the Debian package `xcaddy`, built with xcaddy on
 GitHub-hosted runners and served from a GPG-signed APT repository on GitHub Pages:
 `https://gill-bates.github.io/xcaddy/`.
 
 ## 1. How it works
 
-`build.yml` runs daily at 04:15 UTC, on `workflow_dispatch` (input `force_build`) and on pushes to `main`
-that touch `config/`, `scripts/`, `packaging/`, `apt/` or the workflow.
+Two workflows split the release pipeline:
+
+- `check-updates.yml` runs daily at 04:15 UTC. It compares the latest stable Caddy release and the build-input hash with the
+  signed public state and, only when a build is due (or a publication is unconfirmed), dispatches `build.yml`.
+  Its only write permission is `actions: write` for that dispatch.
+- `build.yml` is the build and publish pipeline. It runs on that dispatch, on `workflow_dispatch` (input `force_build`)
+  and on pushes to `main` that touch `config/`, `scripts/`, `packaging/`, `apt/` or the workflow. Its `check-version` job repeats
+  the decision against the public and staged state, so every run stays idempotent.
+
 GitHub starts `schedule` only on the default branch (`main`). Publishing (`sign-and-publish`, `recover-stage` and the jobs that
 depend on them) runs only on the default branch; a `workflow_dispatch` from any other branch builds and tests but publishes nothing.
+A run started with the repository `GITHUB_TOKEN` through `workflow_dispatch` is allowed; no personal access token is needed.
 
 ```
 check-version -> build (amd64, arm64) -> package -> install-test, trivy-scan
   -> prepare-apt-repository -> sign-and-publish -> deploy-pages -> verify-publication
+  -> confirm-published -> deploy-status -> verify-status -> github-release
 ```
 
 - `check-version` compares the latest stable Caddy release and a hash of the build inputs (module list,
   build and packaging files, Go and xcaddy versions) with the public `release-manifest.json`.
   Nothing changed: the run ends successfully with "No new version".
+- `github-release` runs last, only on the default branch and only after this run published a new package and
+  `verify-status` proved the signed PUBLISHED status. It creates or updates the release `v<package version>`
+  (for example `v2.11.9+xcaddy.1`) with notes and the `.deb` and `SHA256SUMS-*` files. Runs that publish nothing new,
+  including a pure recovery of an earlier stage, create no release.
 - Publishing needs both architectures, passing tests, a passing Trivy gate and valid packages.
 - Runs are serialized and never cancelled; GitHub keeps one waiting run, so a newer run replaces a waiting `workflow_dispatch` with `force_build`. Dispatch it again if it was replaced.
   A failed run never touches the published state; the state lives on the `apt-repo` branch (reprepro
@@ -71,6 +89,9 @@ binary SHA-256).
 4. Branch protection on `main`: no force pushes. Do not protect `apt-repo` against the workflow token.
 5. Secrets in `apt-publish`: `APT_GPG_PRIVATE_KEY`, `APT_GPG_PASSPHRASE`. Repository variable `APT_GPG_KEY_ID` (required: the full 40-hex primary fingerprint;
    the publish job and the version check reject any other signer).
+6. Optional repository secret `RELEASE_TOKEN` (fine-grained PAT with `contents: write` and `workflows: write`, or a classic token
+   with `repo` and `workflow`). `github-release` uses it when set and falls back to `GITHUB_TOKEN`, which can be denied (403)
+   when the tagged commit changes workflow files.
 
 ### Signing key (once)
 

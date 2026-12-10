@@ -603,14 +603,47 @@ def test_the_branch_gate_check_detects_a_publish_path_from_any_branch(mutation):
     assert _ungated_publishers(mutated) != []
 
 
+def test_the_github_release_follows_a_proven_publication_with_a_contents_only_scope():
+    job = _load_workflow("build.yml")["jobs"]["github-release"]
+    assert job["permissions"] == {"contents": "write"}
+    assert {"verify-status", "sign-and-publish"} <= set(_needs(job))
+    assert "needs.verify-status.result == 'success'" in job["if"]
+    assert DEFAULT_BRANCH_GATE in job["if"]
+    assert "secrets.RELEASE_TOKEN != '' && secrets.RELEASE_TOKEN || github.token" in json.dumps(job)
+
+
+def test_release_notes_name_version_upstream_modules_and_run():
+    import release_notes
+
+    notes = release_notes.render(
+        "2.11.9+xcaddy.2", "2.11.9", "abc", "https://example.test/run/1", ["github.com/a/b"]
+    )
+    for expected in ("caddy/releases/tag/v2.11.9", "`abc`", "`github.com/a/b`", "run/1"):
+        assert expected in notes
+    with pytest.raises(release_notes.ScriptError):
+        release_notes.render("2.11.8+xcaddy.2", "2.11.9", "abc", "u", [])
+
+
 @pytest.mark.parametrize("name", ["ci.yml", "security.yml"])
 def test_the_other_workflows_never_publish(name):
     assert [j for j, job in _load_workflow(name)["jobs"].items() if _publishes(job)] == []
 
 
+def test_check_updates_can_only_dispatch_the_build():
+    workflow = _load_workflow("check-updates.yml")
+    assert workflow["permissions"] == {}
+    dispatchers = {}
+    for name, job in workflow["jobs"].items():
+        assert "environment" not in job and "secrets." not in json.dumps(job)
+        writes = {s: v for s, v in (job.get("permissions") or {}).items() if v == "write"}
+        if writes:
+            dispatchers[name] = writes
+    assert dispatchers == {"trigger-build": {"actions": "write"}}
+
+
 def test_triggers_that_start_a_release_run_only_on_the_default_branch():
     triggers = _load_workflow("build.yml")[True]  # YAML 1.1 reads the key `on` as True
-    assert set(triggers) == {"schedule", "workflow_dispatch", "push"}
+    assert set(triggers) == {"workflow_dispatch", "push"}
     assert triggers["push"]["branches"] == ["main"]
     assert "tags" not in triggers["push"]
 
@@ -629,7 +662,7 @@ def test_the_trigger_check_detects_a_run_that_can_start_elsewhere(mutation):
     triggers = copy.deepcopy(_load_workflow("build.yml")[True])
     mutation(triggers)
     safe = (
-        set(triggers) == {"schedule", "workflow_dispatch", "push"}
+        set(triggers) == {"workflow_dispatch", "push"}
         and triggers["push"].get("branches") == ["main"]
         and "tags" not in triggers["push"]
     )

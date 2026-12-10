@@ -2,8 +2,6 @@ name: build
 run-name: build xcaddy (${{ github.event_name }})
 
 on:
-  schedule:
-    - cron: "15 4 * * *"
   workflow_dispatch:
     inputs:
       force_build:
@@ -581,6 +579,50 @@ jobs:
           done
           echo "ERROR: the public URL does not serve the signed PUBLISHED status for $RELEASE_ID" >&2
           exit 1
+
+  github-release:
+    needs: [check-version, sign-and-publish, verify-status]
+    if: ${{ !cancelled() && needs.verify-status.result == 'success' && needs.sign-and-publish.result == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: bundle
+      - name: Create or update the GitHub Release
+        env:
+          # A PAT is preferred: tagging a commit that changes workflow files needs workflows:write.
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN != '' && secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          PKG_VERSION: ${{ needs.check-version.outputs.package_version }}
+          CADDY_VERSION: ${{ needs.check-version.outputs.caddy_version }}
+          INPUTS_HASH: ${{ needs.check-version.outputs.inputs_hash }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          tag="v${PKG_VERSION}"
+          python3 scripts/release_notes.py --package-version "$PKG_VERSION" --caddy-version "$CADDY_VERSION" \
+            --inputs-hash "$INPUTS_HASH" --run-url "$RUN_URL" --out notes.md
+          assets=(bundle/*.deb bundle/SHA256SUMS-*)
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release edit "$tag" --title "xcaddy $PKG_VERSION" --notes-file notes.md 2> err.txt \
+              && gh release upload "$tag" "${assets[@]}" --clobber 2>> err.txt || failed=1
+          else
+            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --title "xcaddy $PKG_VERSION" \
+              --notes-file notes.md 2> err.txt || failed=1
+          fi
+          if [ -n "${failed:-}" ]; then
+            cat err.txt >&2
+            if grep -qE '403|Resource not accessible' err.txt; then
+              echo "::error::GitHub release mutation was denied (403 Resource not accessible by integration). Configure repository secret RELEASE_TOKEN with contents:write and workflows:write (or classic repo + workflow scope). The default GITHUB_TOKEN is not sufficient for all release/tag update paths, especially when tagging commits that modify workflow files." >&2
+            fi
+            exit 1
+          fi
 
   summary:
     needs: [check-version, build, package, install-test, trivy-scan, sign-and-publish, deploy-pages, verify-publication, confirm-published, deploy-status, verify-status]
