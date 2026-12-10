@@ -4,12 +4,22 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
+import json
 import shutil
 
 import pytest
 
-from common import ScriptError, elf_arch, repo_root, run
+from common import ScriptError, elf_arch, repo_root, run, sha256_file
 from package import build_package, validate_deb
+
+
+def write_manifest(path, binary, arch="amd64", version="2.11.9"):
+    path.write_text(
+        json.dumps(
+            {"caddy_version": version, "architecture": arch, "binary_sha256": sha256_file(binary)}
+        )
+    )
+
 
 pytestmark = pytest.mark.skipif(shutil.which("dpkg-deb") is None, reason="dpkg-deb not installed")
 
@@ -28,9 +38,10 @@ def test_elf_arch_rejects_non_elf(tmp_path):
 
 @pytest.mark.parametrize("arch", ["amd64", "arm64"])
 def test_package_uses_standard_caddy_paths(arch, fake_elf, tmp_path):
+    binary = fake_elf(arch)
     manifest = tmp_path / "m.json"
-    manifest.write_text("{}")
-    deb = build_package("2.11.9+xcaddy.2", arch, fake_elf(arch), manifest, tmp_path / "out")
+    write_manifest(manifest, binary, arch)
+    deb = build_package("2.11.9+xcaddy.2", arch, binary, manifest, tmp_path / "out")
     assert deb.name == f"xcaddy_2.11.9+xcaddy.2_{arch}.deb"
     names = run(["dpkg-deb", "--contents", deb]).stdout
     assert "./usr/bin/caddy\n" in names
@@ -55,16 +66,18 @@ def test_package_uses_standard_caddy_paths(arch, fake_elf, tmp_path):
 
 
 def test_wrong_architecture_is_rejected(fake_elf, tmp_path):
+    binary = fake_elf("amd64")
     manifest = tmp_path / "m.json"
-    manifest.write_text("{}")
+    write_manifest(manifest, binary, "amd64")
     with pytest.raises(ScriptError, match="arm64"):
-        build_package("2.11.9+xcaddy.1", "arm64", fake_elf("amd64"), manifest, tmp_path / "o")
+        build_package("2.11.9+xcaddy.1", "arm64", binary, manifest, tmp_path / "o")
 
 
 def test_validation_detects_wrong_version(fake_elf, tmp_path):
+    binary = fake_elf("amd64")
     manifest = tmp_path / "m.json"
-    manifest.write_text("{}")
-    deb = build_package("2.11.9+xcaddy.1", "amd64", fake_elf("amd64"), manifest, tmp_path / "o")
+    write_manifest(manifest, binary, "amd64")
+    deb = build_package("2.11.9+xcaddy.1", "amd64", binary, manifest, tmp_path / "o")
     with pytest.raises(ScriptError, match="Version"):
         validate_deb(deb, "amd64", "2.11.9+xcaddy.2")
 
@@ -77,11 +90,12 @@ def test_maintainer_scripts_exist():
 def test_the_same_inputs_build_byte_identical_packages(tmp_path, fake_elf):
     import time
 
+    binary = fake_elf("amd64")
     manifest = tmp_path / "m.json"
-    manifest.write_text("{}")
-    first = build_package("2.11.9+xcaddy.1", "amd64", fake_elf("amd64"), manifest, tmp_path / "a")
+    write_manifest(manifest, binary, "amd64")
+    first = build_package("2.11.9+xcaddy.1", "amd64", binary, manifest, tmp_path / "a")
     time.sleep(1.1)
-    second = build_package("2.11.9+xcaddy.1", "amd64", fake_elf("amd64"), manifest, tmp_path / "b")
+    second = build_package("2.11.9+xcaddy.1", "amd64", binary, manifest, tmp_path / "b")
     assert first.read_bytes() == second.read_bytes()
 
 
@@ -94,9 +108,10 @@ def test_the_same_inputs_build_byte_identical_packages(tmp_path, fake_elf):
     ],
 )
 def test_validation_rejects_paths_that_only_share_a_name_prefix(extra, fake_elf, tmp_path):
+    binary = fake_elf("amd64")
     manifest = tmp_path / "m.json"
-    manifest.write_text("{}")
-    deb = build_package("2.11.9+xcaddy.1", "amd64", fake_elf("amd64"), manifest, tmp_path / "o")
+    write_manifest(manifest, binary, "amd64")
+    deb = build_package("2.11.9+xcaddy.1", "amd64", binary, manifest, tmp_path / "o")
     tree = tmp_path / "tree"
     run(["dpkg-deb", "--raw-extract", deb, tree])
     (tree / extra).parent.mkdir(parents=True, exist_ok=True)
@@ -104,4 +119,31 @@ def test_validation_rejects_paths_that_only_share_a_name_prefix(extra, fake_elf,
     tampered = tmp_path / "tampered.deb"
     run(["dpkg-deb", "--root-owner-group", "--build", tree, tampered])
     with pytest.raises(ScriptError, match="unexpected path"):
+        validate_deb(tampered, "amd64", "2.11.9+xcaddy.1")
+
+
+def test_a_manifest_of_another_build_is_refused(fake_elf, tmp_path):
+    binary = fake_elf("amd64")
+    other = fake_elf("amd64", "other-build")
+    other.write_bytes(other.read_bytes() + b"x")
+    manifest = tmp_path / "m.json"
+    write_manifest(manifest, other)
+    with pytest.raises(ScriptError, match="binary_sha256"):
+        build_package("2.11.9+xcaddy.1", "amd64", binary, manifest, tmp_path / "o")
+    write_manifest(manifest, binary, version="2.11.8")
+    with pytest.raises(ScriptError, match="caddy_version"):
+        build_package("2.11.9+xcaddy.1", "amd64", binary, manifest, tmp_path / "o")
+
+
+def test_validation_rejects_a_package_whose_manifest_does_not_match_its_binary(fake_elf, tmp_path):
+    binary = fake_elf("amd64")
+    manifest = tmp_path / "m.json"
+    write_manifest(manifest, binary)
+    deb = build_package("2.11.9+xcaddy.1", "amd64", binary, manifest, tmp_path / "o")
+    tree = tmp_path / "tree"
+    run(["dpkg-deb", "--raw-extract", deb, tree])
+    (tree / "usr/bin/caddy").write_bytes((tree / "usr/bin/caddy").read_bytes() + b"x")
+    tampered = tmp_path / "tampered.deb"
+    run(["dpkg-deb", "--root-owner-group", "--build", tree, tampered])
+    with pytest.raises(ScriptError, match="binary_sha256"):
         validate_deb(tampered, "amd64", "2.11.9+xcaddy.1")

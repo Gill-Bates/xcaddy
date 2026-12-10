@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 
 import publish
 from common import (
+    PUBLIC_URL,
     ScriptError,
     repo_root,
     require_tools,
@@ -29,8 +31,12 @@ from common import (
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 BLOCKING = ("CRITICAL", "HIGH")
-CONFIG_DIRS = ("packaging", "config", "apt", ".github")
+# Every one must exist with files, or the scan would pass without looking at it.
+REQUIRED_INPUTS = ("packaging", "config", "apt", ".github", "scripts", "tests", "pyproject.toml")
+# The insecure canary fixture is scanned on its own and would fail the source scan by design.
 CANARY_DIR = Path("tests") / "fixtures" / "trivy-canary"
+EXPECTED_MISCONFIG_IDS = frozenset({"DS-0002", "DS002", "AVD-DS-0002"})
+SECRET_CANARY_RULE = "github-pat"
 
 
 def load_report(path: Path) -> dict[str, Any]:
@@ -87,20 +93,49 @@ def require_go_modules(report: Path) -> None:
 
 
 def require_misconfigurations(report: Path) -> None:
-    """The canary scan must flag the insecure fixture, else the misconfig scanner is blind."""
+    """The canary scan must FAIL the known rule on the insecure fixture, else it is blind."""
     for result in load_report(report).get("Results") or []:
-        if result.get("Misconfigurations"):
+        for item in result.get("Misconfigurations") or []:
+            if item.get("Status", "FAIL") == "FAIL" and item.get("ID") in EXPECTED_MISCONFIG_IDS:
+                return
+    raise ScriptError(
+        f"{report.name}: canary did not fail the expected rule; scanner is not trusted"
+    )
+
+
+def require_secret(report: Path) -> None:
+    """The secret canary must be detected, else the secret scanner is blind."""
+    for result in load_report(report).get("Results") or []:
+        if any(i.get("RuleID") == SECRET_CANARY_RULE for i in result.get("Secrets") or []):
             return
-    raise ScriptError(f"{report.name}: canary produced no misconfiguration; scanner is not trusted")
+    raise ScriptError(f"{report.name}: secret canary was not detected; scanner is not trusted")
 
 
-def copy_config_inputs(root: Path, dest: Path) -> None:
-    """Copy the scanned directories; a missing or empty one would make the scan vacuous."""
-    for name in CONFIG_DIRS:
-        src = root / name
-        if not src.is_dir() or not any(p.is_file() for p in src.rglob("*")):
-            raise ScriptError(f"scan input {name}/ is missing or empty; refusing a vacuous scan")
-        run(["cp", "-r", src, dest / name])
+def tracked_files(root: Path) -> list[str]:
+    """Files under version control, so generated and third-party content is never listed."""
+    out = run(["git", "ls-files", "-z"], cwd=root).stdout
+    canary = CANARY_DIR.as_posix() + "/"
+    return [f for f in out.split("\0") if f and not f.startswith(canary)]
+
+
+def copy_scan_inputs(root: Path, dest: Path) -> int:
+    """Copy all tracked sources; a missing or empty required input would make the scan vacuous."""
+    files = tracked_files(root)
+    for name in REQUIRED_INPUTS:
+        if not any(f == name or f.startswith(f"{name}/") for f in files):
+            raise ScriptError(f"scan input {name} is missing or empty; refusing a vacuous scan")
+    for name in files:
+        target = dest / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / name, target, follow_symlinks=False)
+    return len(files)
+
+
+def write_secret_canary(directory: Path) -> None:
+    """Built at runtime so no secret-shaped literal sits in the repository."""
+    (directory / "canary.env").write_text(
+        "TOKEN=" + "ghp_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1eF3hJ5\n"
+    )
 
 
 def fetch_published(url: str, arch: str, dest: Path, fingerprint: str) -> Path:
@@ -152,7 +187,7 @@ def main() -> int:
     deb.add_argument("deb", type=Path)
     deb.add_argument("--report", required=True, type=Path)
     pub = sub.add_parser("scan-published", help="verify and scan the public package bytes")
-    pub.add_argument("--url", default="https://gill-bates.github.io/xcaddy")
+    pub.add_argument("--url", default=PUBLIC_URL)
     pub.add_argument("--fingerprint", required=True, help="pinned signer (APT_GPG_KEY_ID)")
     pub.add_argument("--arch", required=True, choices=["amd64", "arm64"])
     pub.add_argument("--report", required=True, type=Path)
@@ -179,11 +214,17 @@ def main() -> int:
     elif ns.command == "scan-config":
         root = repo_root()
         with tempfile.TemporaryDirectory(prefix="trivy-config-") as tmp:
-            copy_config_inputs(root, Path(tmp))
+            count = copy_scan_inputs(root, Path(tmp))
+            print(f"scanning {count} tracked files (misconfig, secret)")
             trivy_scan("fs", Path(tmp), ns.report)
         canary = ns.report.with_name(f"{ns.report.stem}-canary{ns.report.suffix}")
         trivy_scan("fs", root / CANARY_DIR, canary)
         require_misconfigurations(canary)
+        secret_canary = ns.report.with_name(f"{ns.report.stem}-secret-canary{ns.report.suffix}")
+        with tempfile.TemporaryDirectory(prefix="trivy-secret-canary-") as tmp:
+            write_secret_canary(Path(tmp))
+            trivy_scan("fs", Path(tmp), secret_canary)
+        require_secret(secret_canary)
     else:
         passed, text = evaluate(ns.reports)
         print(text)

@@ -113,3 +113,24 @@ def test_unlisted_or_unavailable_packages_do_not_count():
 def test_an_empty_or_malformed_registry_answer_fails_closed(payload):
     with pytest.raises(ScriptError):
         registry_paths(payload)
+
+
+def test_a_module_zip_that_unpacks_beyond_the_limit_is_refused(monkeypatch):
+    import io
+    import zipfile
+
+    import lock
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("m@v1/a.go", b"a" * 2048)
+        archive.writestr("m@v1/b.go", b"b" * 2048)
+    monkeypatch.setattr(lock, "MAX_FILE", 4096)
+    assert len(lock.read_module_zip(buffer.getvalue(), "m@v1/", "m")) == 2
+    monkeypatch.setattr(lock, "MAX_FILE", 1024)
+    with pytest.raises(lock.ScriptError, match="size limit"):
+        lock.read_module_zip(buffer.getvalue(), "m@v1/", "m")
+    monkeypatch.setattr(lock, "MAX_FILE", 4096)
+    monkeypatch.setattr(lock, "MAX_UNPACKED", 3000)
+    with pytest.raises(lock.ScriptError, match="size limit"):
+        lock.read_module_zip(buffer.getvalue(), "m@v1/", "m")

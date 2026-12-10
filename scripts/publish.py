@@ -28,6 +28,7 @@ from pathlib import Path
 from common import (
     ARCHS,
     PACKAGE_VERSION_RE,
+    PUBLIC_URL,
     ScriptError,
     dpkg_compare,
     log,
@@ -41,7 +42,7 @@ from common import (
 
 CODENAME = "stable"
 PACKAGE = "xcaddy"
-PAGES_URL = "https://gill-bates.github.io/xcaddy"
+PAGES_URL = PUBLIC_URL
 
 
 SECRET_ENV = ("APT_GPG_PRIVATE_KEY", "APT_GPG_PASSPHRASE")

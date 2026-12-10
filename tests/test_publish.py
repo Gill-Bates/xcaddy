@@ -1076,3 +1076,9 @@ def test_hydrate_fails_only_when_a_missing_current_package_is_required(hydrate_e
     publish.hydrate(repo, site.as_uri(), [], require_current=False)
     with pytest.raises(ScriptError, match="not available"):
         publish.hydrate(repo, site.as_uri(), [], require_current=True)
+
+
+def test_the_build_workflow_publishes_to_the_url_the_scripts_verify():
+    from common import PUBLIC_URL
+
+    assert _load_workflow("03-build.yml")["env"]["PUBLIC_URL"] == PUBLIC_URL

@@ -12,11 +12,9 @@ import argparse
 import re
 from pathlib import Path
 
-from common import PACKAGE_VERSION_RE, VERSION_RE, ScriptError, repo_root, run_main
+from common import PACKAGE_VERSION_RE, PUBLIC_URL, VERSION_RE, ScriptError, repo_root, run_main
 from lock import load_lock, locked_modules
 from modules import load_modules
-
-PUBLIC_URL = "https://gill-bates.github.io/xcaddy"
 
 
 def purposes(text: str) -> dict[str, str]:

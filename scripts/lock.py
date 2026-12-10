@@ -26,6 +26,8 @@ from modules import load_modules
 
 PROXY = "https://proxy.golang.org"
 MAX_ZIP = 100 * 1024 * 1024
+MAX_FILE = 64 * 1024 * 1024
+MAX_UNPACKED = 256 * 1024 * 1024
 ID_RE = re.compile(
     r"CaddyModule\(\)\s+caddy\.ModuleInfo\s*\{\s*return\s+caddy\.ModuleInfo\{\s*ID:\s*\"([^\"]+)\""
 )
@@ -73,6 +75,27 @@ def module_ids(files: dict[str, bytes], prefix: str) -> tuple[list[str], list[st
     return sorted(root), sorted(anywhere)
 
 
+def read_module_zip(zip_bytes: bytes, prefix: str, entry: str) -> dict[str, bytes]:
+    """Unpack in memory; declared and actual sizes are limited against a zip bomb."""
+    files: dict[str, bytes] = {}
+    total = 0
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        for item in archive.infolist():
+            if item.is_dir():
+                continue
+            if not item.filename.startswith(prefix):
+                raise ScriptError(f"{entry}: unexpected path {item.filename} in module zip")
+            total += item.file_size
+            if item.file_size > MAX_FILE or total > MAX_UNPACKED:
+                raise ScriptError(f"{entry}: module zip unpacks beyond the size limit")
+            with archive.open(item) as handle:
+                data = handle.read(MAX_FILE + 1)
+            if len(data) > MAX_FILE:
+                raise ScriptError(f"{entry}: {item.filename} unpacks beyond the size limit")
+            files[item.filename] = data
+    return files
+
+
 def resolve(entry: str) -> dict[str, Any]:
     module, _, requested = entry.partition("@")
     esc = escape_path(module)
@@ -84,14 +107,7 @@ def resolve(entry: str) -> dict[str, Any]:
     zip_bytes = _get(f"{PROXY}/{esc}/@v/{escape_path(version)}.zip")
     gomod = _get(f"{PROXY}/{esc}/@v/{escape_path(version)}.mod", 1 << 20)
     prefix = f"{module}@{version}/"
-    files: dict[str, bytes] = {}
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-        for item in archive.infolist():
-            if item.is_dir():
-                continue
-            if not item.filename.startswith(prefix):
-                raise ScriptError(f"{entry}: unexpected path {item.filename} in module zip")
-            files[item.filename] = archive.read(item)
+    files = read_module_zip(zip_bytes, prefix, entry)
     root_ids, any_ids = module_ids(files, prefix)
     if not any_ids:
         raise ScriptError(f"{entry}: no Caddy module ID found in the module sources")

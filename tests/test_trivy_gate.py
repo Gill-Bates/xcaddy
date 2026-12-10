@@ -5,16 +5,18 @@
 #
 
 import json
+import subprocess
 
 import pytest
 
 from common import ScriptError
 from trivy_gate import (
-    CONFIG_DIRS,
-    copy_config_inputs,
+    REQUIRED_INPUTS,
+    copy_scan_inputs,
     evaluate,
     require_go_modules,
     require_misconfigurations,
+    require_secret,
 )
 
 
@@ -88,24 +90,45 @@ def test_scan_without_go_modules_is_an_error(tmp_path):
     require_go_modules(seen)
 
 
-def test_canary_must_report_a_misconfiguration(tmp_path):
+def test_canary_must_fail_the_expected_misconfiguration_rule(tmp_path):
     with pytest.raises(ScriptError, match="canary"):
         require_misconfigurations(report(tmp_path, "c.json", [{"Type": "dockerfile"}]))
-    require_misconfigurations(
-        report(tmp_path, "d.json", [{"Misconfigurations": [{"Severity": "HIGH"}]}])
-    )
+    passing_only = [{"Misconfigurations": [{"ID": "DS-0002", "Status": "PASS"}]}]
+    with pytest.raises(ScriptError, match="canary"):
+        require_misconfigurations(report(tmp_path, "p.json", passing_only))
+    other_rule = [{"Misconfigurations": [{"ID": "DS-9999", "Status": "FAIL"}]}]
+    with pytest.raises(ScriptError, match="canary"):
+        require_misconfigurations(report(tmp_path, "o.json", other_rule))
+    flagged = [{"Misconfigurations": [{"ID": "DS-0002", "Status": "FAIL"}]}]
+    require_misconfigurations(report(tmp_path, "d.json", flagged))
 
 
-def test_config_scan_refuses_missing_or_empty_inputs(tmp_path):
+def test_secret_canary_must_be_detected(tmp_path):
+    with pytest.raises(ScriptError, match="secret canary"):
+        require_secret(report(tmp_path, "s.json", [{"Secrets": [{"RuleID": "other"}]}]))
+    require_secret(report(tmp_path, "t.json", [{"Secrets": [{"RuleID": "github-pat"}]}]))
+
+
+def test_source_scan_covers_tracked_sources_and_refuses_missing_inputs(tmp_path):
     root, dest = tmp_path / "root", tmp_path / "dest"
     dest.mkdir()
-    for name in CONFIG_DIRS:
-        (root / name).mkdir(parents=True)
-        (root / name / "f").write_text("x")
-    copy_config_inputs(root, dest)
-    assert all((dest / name / "f").is_file() for name in CONFIG_DIRS)
-    (root / "apt" / "f").unlink()
-    dest2 = tmp_path / "dest2"
-    dest2.mkdir()
-    with pytest.raises(ScriptError, match="apt/"):
-        copy_config_inputs(root, dest2)
+    for name in REQUIRED_INPUTS:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if "." in name and name != ".github":
+            path.write_text("x")
+        else:
+            path.mkdir(exist_ok=True)
+            (path / "f").write_text("x")
+    (root / "tests" / "fixtures" / "trivy-canary").mkdir(parents=True)
+    (root / "tests" / "fixtures" / "trivy-canary" / "Dockerfile").write_text("FROM a")
+    (root / "untracked.txt").write_text("not scanned")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A", "--", ".", ":!untracked.txt"], cwd=root, check=True)
+    copy_scan_inputs(root, dest)
+    assert (dest / "scripts" / "f").is_file() and (dest / "pyproject.toml").is_file()
+    assert not (dest / "tests/fixtures/trivy-canary").exists()
+    assert not (dest / "untracked.txt").exists()
+    subprocess.run(["git", "rm", "-q", "-f", "apt/f"], cwd=root, check=True)
+    with pytest.raises(ScriptError, match="apt"):
+        copy_scan_inputs(root, tmp_path / "dest2")

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import shutil
@@ -25,6 +26,7 @@ from common import (
     require_tools,
     run,
     run_main,
+    sha256_file,
 )
 
 DOC_DIR = "usr/share/doc/xcaddy"
@@ -56,11 +58,31 @@ PARENT_DIRS = (
 )
 
 
+def check_manifest(manifest: Path, binary: Path, arch: str, version: str) -> None:
+    """The manifest must describe exactly this binary, architecture and Caddy version."""
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ScriptError(f"build manifest {manifest} is unreadable: {exc}") from exc
+    problems = []
+    if not isinstance(data, dict):
+        raise ScriptError(f"build manifest {manifest} is not a JSON object")
+    if data.get("binary_sha256") != sha256_file(binary):
+        problems.append("binary_sha256 does not match the packaged binary")
+    if data.get("architecture") != arch:
+        problems.append(f"architecture is {data.get('architecture')!r}, expected {arch!r}")
+    if data.get("caddy_version") != version.split("+", 1)[0]:
+        problems.append(f"caddy_version is {data.get('caddy_version')!r}, not part of {version}")
+    if problems:
+        raise ScriptError("build manifest does not match the package:\n" + "\n".join(problems))
+
+
 def build_package(version: str, arch: str, binary: Path, manifest: Path, out: Path) -> Path:
     if not PACKAGE_VERSION_RE.fullmatch(version):
         raise ScriptError(f"invalid --version {version!r}")
     if elf_arch(binary) != arch:
         raise ScriptError(f"binary is not a {arch} ELF")
+    check_manifest(manifest, binary, arch, version)
     require_tools("dpkg-deb")
     root = repo_root()
     out.mkdir(parents=True, exist_ok=True)
@@ -158,6 +180,17 @@ def validate_deb(deb: Path, arch: str, version: str) -> None:
                 problems.append(f"maintainer script {name} has a syntax error")
         if (ctrl / "conffiles").read_text(encoding="utf-8").split() != ["/etc/caddy/Caddyfile"]:
             problems.append("conffiles must list exactly /etc/caddy/Caddyfile")
+    with tempfile.TemporaryDirectory(prefix="xcaddy-data-") as tmp:
+        run(["dpkg-deb", "--extract", deb, tmp])
+        try:
+            check_manifest(
+                Path(tmp) / DOC_DIR / "build-manifest.json",
+                Path(tmp) / "usr/bin/caddy",
+                arch,
+                version,
+            )
+        except ScriptError as exc:
+            problems.append(str(exc))
     if problems:
         raise ScriptError("package validation failed:\n" + "\n".join(problems))
 
