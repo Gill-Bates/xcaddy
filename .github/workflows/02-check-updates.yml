@@ -87,19 +87,3 @@ jobs:
           GH_REPO: ${{ github.repository }}
           REF: ${{ github.event.repository.default_branch }}
         run: gh workflow run 03-build.yml --ref "$REF" -f override_release=true
-
-  notify-failure:
-    needs: [check-version, trigger-build]
-    if: ${{ failure() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/report-failure # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
-        with:
-          token: ${{ github.token }}

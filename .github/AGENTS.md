@@ -19,8 +19,7 @@ CI/CD for `xcaddy`: `workflows/01-ci.yml` (pushes to main and PRs, no secrets), 
 - Run steps use `defaults.run.shell: bash` (pipefail); validate command substitutions before writing `$GITHUB_OUTPUT`.
 - Publish exclusively through APT on GitHub Pages; keep `release-bundle` for APT recovery. The summary requires the verified public PUBLISHED status.
 - A non-force dispatch can replace a still-waiting `force_build` run (one pending run per concurrency group); dispatch it again.
-- `notify-failure` jobs open or update one issue per failing workflow (`issues: write` only there).
 - zizmor is a blocking gate in `01-ci.yml`. The user agreed to inline `# zizmor: ignore[unpinned-tools]` on the three `setup-trivy` steps, whose version is pinned in `scripts/toolchain.py` (a test asserts it); no other zizmor exception.
 - `03-build.yml` has no `push` trigger; it starts only by `workflow_dispatch`. A test pins the trigger set.
-- Ten `# zizmor: ignore[self-repository]` comments sit on the `uses: ./...` lines because the pinned actionlint rejects `$/` (rhysd/actionlint#711, #780). Remove them once the pinned actionlint supports `$/`, then switch the lines to the `$/` syntax.
+- Seven `# zizmor: ignore[self-repository]` comments sit on the `uses: ./...` lines because the pinned actionlint rejects `$/` (rhysd/actionlint#711, #780). Remove them once the pinned actionlint supports `$/`, then switch the lines to the `$/` syntax.
 - `03-build.yml` publishes only when `override_release` is true (output `publish` of `check-version`, gating `sign-and-publish` and `recover-stage`; the later jobs follow through `needs`). A test run forces the build decision, uses its own concurrency group and writes no state; recovery cannot pick it up because only a published run records `source_run_id` in the signed staged manifest.

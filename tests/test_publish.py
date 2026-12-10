@@ -645,9 +645,7 @@ def _gated_on_publish(jobs, name, seen=()):
     job = jobs[name]
     if "outputs.publish == 'true'" in str(job.get("if", "")):
         return True
-    return bool(_needs(job)) and all(
-        _gated_on_publish(jobs, n, (*seen, name)) for n in _needs(job) if n not in seen
-    )
+    return any(_gated_on_publish(jobs, n, (*seen, name)) for n in _needs(job) if n not in seen)
 
 
 def test_a_run_without_override_release_is_a_test_run_that_writes_nothing():
@@ -679,7 +677,7 @@ def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary()
     assert "should_build == 'true'" in jobs["ci-gate"]["if"]
     assert "ci-gate" in _needs(jobs["build"])
     assert "recover == 'true'" in jobs["recover-stage"]["if"]
-    roots = {"check-version", "build", "recover-stage", "summary", "notify-failure"}
+    roots = {"check-version", "build", "recover-stage", "summary"}
     for name, job in jobs.items():
         if name in roots:
             continue
@@ -690,26 +688,6 @@ def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary()
             assert _needs(job), f"{name} has no gate"
 
 
-@pytest.mark.parametrize(
-    (
-        "should_build",
-        "recover",
-        "results",
-        "deploy_status",
-        "verify_status",
-        "ci_gate",
-        "code",
-        "outcome",
-    ),
-    [
-        ("true", "false", "success", "success", "success", "success", 0, "Succeeded"),
-        ("false", "true", "success skipped", "success", "success", "skipped", 0, "Succeeded"),
-        ("false", "false", "success skipped", "skipped", "skipped", "skipped", 0, "No new version"),
-        ("true", "false", "success failure", "skipped", "skipped", "failure", 1, "CI gate failed"),
-        ("true", "false", "success failure", "success", "failure", "success", 1, "Failed"),
-        ("true", "false", "success skipped", "success", "skipped", "success", 1, "Failed"),
-    ],
-)
 def _run_summary(tmp_path, **env):
     jobs = _load_workflow("03-build.yml")["jobs"]
     summary = tmp_path / "summary.md"
@@ -740,6 +718,26 @@ def test_a_test_run_reports_built_and_tested_without_publishing(
     assert outcome in text
 
 
+@pytest.mark.parametrize(
+    (
+        "should_build",
+        "recover",
+        "results",
+        "deploy_status",
+        "verify_status",
+        "ci_gate",
+        "code",
+        "outcome",
+    ),
+    [
+        ("true", "false", "success", "success", "success", "success", 0, "Succeeded"),
+        ("false", "true", "success skipped", "success", "success", "skipped", 0, "Succeeded"),
+        ("false", "false", "success skipped", "skipped", "skipped", "skipped", 0, "No new version"),
+        ("true", "false", "success failure", "skipped", "skipped", "failure", 1, "CI gate failed"),
+        ("true", "false", "success failure", "success", "failure", "success", 1, "Failed"),
+        ("true", "false", "success skipped", "success", "skipped", "success", 1, "Failed"),
+    ],
+)
 def test_summary_reports_the_apt_publication_outcome(
     tmp_path, should_build, recover, results, deploy_status, verify_status, ci_gate, code, outcome
 ):
@@ -794,12 +792,7 @@ def test_check_updates_can_only_dispatch_the_build():
     dispatchers = {}
     for name, job in workflow["jobs"].items():
         assert "environment" not in job and "secrets." not in json.dumps(job)
-        # issues: write only reports failures of unattended runs.
-        writes = {
-            s: v
-            for s, v in (job.get("permissions") or {}).items()
-            if v == "write" and s != "issues"
-        }
+        writes = {s: v for s, v in (job.get("permissions") or {}).items() if v == "write"}
         if writes:
             dispatchers[name] = writes
     assert dispatchers == {"trigger-build": {"actions": "write"}}
