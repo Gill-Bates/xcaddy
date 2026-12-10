@@ -15,7 +15,7 @@ on:
       - scripts/**
       - packaging/**
       - apt/**
-      - .github/workflows/build.yml
+      - .github/workflows/03-build.yml
 
 permissions: {}
 
@@ -47,7 +47,7 @@ jobs:
           DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
         run: |
           if [ "$GITHUB_REF" != "$DEFAULT_REF" ]; then
-            echo "::error::build.yml publishes releases and runs on the default branch only (got $GITHUB_REF); use ci.yml (workflow_dispatch) for development branches" >&2
+            echo "::error::03-build.yml publishes releases and runs on the default branch only (got $GITHUB_REF); use 01-ci.yml (workflow_dispatch) for development branches" >&2
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -396,6 +396,7 @@ jobs:
       actions: read
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
+      inputs_hash: ${{ steps.source.outputs.inputs_hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,6 +410,7 @@ jobs:
           run_id=$(jq -r '.source_run_id // ""' repo-state/release-manifest.json)
           [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "ERROR: the staged manifest names no build run; dispatch with force_build" >&2; exit 1; }
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "inputs_hash=$(jq -r '.inputs_hash' repo-state/release-manifest.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-bundle
@@ -433,6 +435,13 @@ jobs:
         with:
           name: pages-recover
           path: site
+      # github-release reads the recovered packages from this run, so it needs no cross-run scope.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle-recovered
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 7
 
   deploy-pages:
     needs: [sign-and-publish, recover-stage]
@@ -580,9 +589,10 @@ jobs:
           echo "ERROR: the public URL does not serve the signed PUBLISHED status for $RELEASE_ID" >&2
           exit 1
 
+  # verify-status succeeds only after sign-and-publish or recover-stage published a package.
   github-release:
-    needs: [check-version, sign-and-publish, verify-status]
-    if: ${{ !cancelled() && needs.verify-status.result == 'success' && needs.sign-and-publish.result == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    needs: [check-version, sign-and-publish, recover-stage, verify-status]
+    if: ${{ !cancelled() && needs.verify-status.result == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -593,7 +603,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-bundle
+          name: ${{ needs.sign-and-publish.result == 'success' && 'release-bundle' || 'release-bundle-recovered' }}
           path: bundle
       - name: Create or update the GitHub Release
         env:
@@ -602,7 +612,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PKG_VERSION: ${{ needs.check-version.outputs.package_version }}
           CADDY_VERSION: ${{ needs.check-version.outputs.caddy_version }}
-          INPUTS_HASH: ${{ needs.check-version.outputs.inputs_hash }}
+          # A recovery publishes the staged manifest, so its inputs hash wins.
+          INPUTS_HASH: ${{ needs.recover-stage.outputs.inputs_hash || needs.check-version.outputs.inputs_hash }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           tag="v${PKG_VERSION}"

@@ -57,7 +57,7 @@
         },
         {
             "customType": "regex",
-            "description": "actionlint version pinned in ci.yml",
+            "description": "actionlint version pinned in 01-ci.yml",
             "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
             "matchStrings": [
                 "ACTIONLINT_VERSION: (?<currentValue>v[0-9.]+)"

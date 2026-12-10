@@ -338,7 +338,7 @@ def test_workflow_hands_apt_an_armored_key_with_the_asc_extension():
     # APT reads a signed-by file as binary unless it ends in .asc (armored) or .gpg (binary).
     from common import repo_root
 
-    text = (repo_root() / ".github/workflows/build.yml").read_text(encoding="utf-8")
+    text = (repo_root() / ".github/workflows/03-build.yml").read_text(encoding="utf-8")
     keys = re.findall(r"signed-by=(\S+?)[\]\s]", text)
     assert keys
     assert all(key.endswith(".asc") for key in keys)
@@ -451,7 +451,7 @@ def test_verification_without_a_pinned_fingerprint_is_refused(served, monkeypatc
 def test_workflows_pin_the_signer_for_every_verification():
     from common import repo_root
 
-    for name in ("build.yml", "security.yml"):
+    for name in ("03-build.yml", "04-security.yml"):
         text = (repo_root() / ".github/workflows" / name).read_text(encoding="utf-8")
         for call in re.findall(
             r"(?:verify-site|verify-url|fetch-public|scan-published)\b[^\n]*", text
@@ -462,7 +462,7 @@ def test_workflows_pin_the_signer_for_every_verification():
 def test_each_architecture_ships_its_own_checksum_file():
     from common import repo_root
 
-    text = (repo_root() / ".github/workflows/build.yml").read_text(encoding="utf-8")
+    text = (repo_root() / ".github/workflows/03-build.yml").read_text(encoding="utf-8")
     written = re.findall(r"sha256sum \./\*\.deb > \"?(\S+?)\"?\s*$", text, re.MULTILINE)
     assert written
     assert all("ARCH" in name for name in written), written
@@ -562,7 +562,7 @@ def _mutate(workflow, mutation):
 
 
 def test_nothing_is_published_from_a_branch_other_than_the_default_branch():
-    workflow = _load_workflow("build.yml")
+    workflow = _load_workflow("03-build.yml")
     publishers = {name for name, job in workflow["jobs"].items() if _publishes(job)}
     assert {"sign-and-publish", "deploy-pages", "confirm-published", "deploy-status"} <= publishers
     assert _ungated_publishers(workflow) == []
@@ -599,15 +599,17 @@ def test_nothing_is_published_from_a_branch_other_than_the_default_branch():
     ],
 )
 def test_the_branch_gate_check_detects_a_publish_path_from_any_branch(mutation):
-    mutated = _mutate(_load_workflow("build.yml"), mutation)
+    mutated = _mutate(_load_workflow("03-build.yml"), mutation)
     assert _ungated_publishers(mutated) != []
 
 
 def test_the_github_release_follows_a_proven_publication_with_a_contents_only_scope():
-    job = _load_workflow("build.yml")["jobs"]["github-release"]
+    job = _load_workflow("03-build.yml")["jobs"]["github-release"]
     assert job["permissions"] == {"contents": "write"}
-    assert {"verify-status", "sign-and-publish"} <= set(_needs(job))
+    assert {"verify-status", "sign-and-publish", "recover-stage"} <= set(_needs(job))
     assert "needs.verify-status.result == 'success'" in job["if"]
+    # A recovery publishes too; its packages come from recover-stage, never from another run.
+    assert "run-id" not in json.dumps(job)
     assert DEFAULT_BRANCH_GATE in job["if"]
     assert "secrets.RELEASE_TOKEN != '' && secrets.RELEASE_TOKEN || github.token" in json.dumps(job)
 
@@ -624,13 +626,13 @@ def test_release_notes_name_version_upstream_modules_and_run():
         release_notes.render("2.11.8+xcaddy.2", "2.11.9", "abc", "u", [])
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "security.yml"])
+@pytest.mark.parametrize("name", ["01-ci.yml", "04-security.yml"])
 def test_the_other_workflows_never_publish(name):
     assert [j for j, job in _load_workflow(name)["jobs"].items() if _publishes(job)] == []
 
 
 def test_check_updates_can_only_dispatch_the_build():
-    workflow = _load_workflow("check-updates.yml")
+    workflow = _load_workflow("02-check-updates.yml")
     assert workflow["permissions"] == {}
     dispatchers = {}
     for name, job in workflow["jobs"].items():
@@ -642,7 +644,7 @@ def test_check_updates_can_only_dispatch_the_build():
 
 
 def test_triggers_that_start_a_release_run_only_on_the_default_branch():
-    triggers = _load_workflow("build.yml")[True]  # YAML 1.1 reads the key `on` as True
+    triggers = _load_workflow("03-build.yml")[True]  # YAML 1.1 reads the key `on` as True
     assert set(triggers) == {"workflow_dispatch", "push"}
     assert triggers["push"]["branches"] == ["main"]
     assert "tags" not in triggers["push"]
@@ -659,7 +661,7 @@ def test_triggers_that_start_a_release_run_only_on_the_default_branch():
     ],
 )
 def test_the_trigger_check_detects_a_run_that_can_start_elsewhere(mutation):
-    triggers = copy.deepcopy(_load_workflow("build.yml")[True])
+    triggers = copy.deepcopy(_load_workflow("03-build.yml")[True])
     mutation(triggers)
     safe = (
         set(triggers) == {"workflow_dispatch", "push"}
@@ -807,7 +809,7 @@ def _step_text(job):
 
 
 def test_the_job_that_runs_the_built_binary_cannot_attest_or_sign():
-    jobs = _load_workflow("build.yml")["jobs"]
+    jobs = _load_workflow("03-build.yml")["jobs"]
     test_job, package_job = jobs["install-test"], jobs["package"]
     assert set(test_job["permissions"]) == {"contents"}
     assert "scripts/test.py" in _step_text(test_job)
@@ -818,7 +820,7 @@ def test_the_job_that_runs_the_built_binary_cannot_attest_or_sign():
 
 
 def test_recovery_and_confirmation_are_bound_to_the_expected_release():
-    jobs = _load_workflow("build.yml")["jobs"]
+    jobs = _load_workflow("03-build.yml")["jobs"]
     recover = _step_text(jobs["recover-stage"])
     assert "--expect-package-version" in recover
     assert "--expect-release-id" in recover

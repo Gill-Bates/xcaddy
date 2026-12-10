@@ -189,7 +189,7 @@ def test_forced_rebuild_survives_the_recheck_under_the_release_lock(tmp_path, mo
 
 
 def workflow_job(name):
-    text = (repo_root() / ".github/workflows/build.yml").read_text(encoding="utf-8")
+    text = (repo_root() / ".github/workflows/03-build.yml").read_text(encoding="utf-8")
     block = text.split(f"\n  {name}:\n", 1)[1]
     return re.split(r"\n  [a-z-]+:\n", block, maxsplit=1)[0]
 
@@ -275,7 +275,7 @@ def test_publication_chain_runs_when_one_of_the_publishing_jobs_is_skipped():
     # sign-and-publish (normal) or recover-stage (recovery) is always skipped; the implicit
     # success() also sees transitive needs, so every downstream job needs a status function.
     jobs = yaml.safe_load(
-        (repo_root() / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        (repo_root() / ".github/workflows/03-build.yml").read_text(encoding="utf-8")
     )["jobs"]
 
     def needs(name):

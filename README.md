@@ -1,8 +1,8 @@
 # xcaddy
 
 <p>
-  <a href="https://github.com/Gill-Bates/xcaddy/actions/workflows/check-updates.yml"><img src="https://github.com/Gill-Bates/xcaddy/actions/workflows/check-updates.yml/badge.svg" alt="Check Updates"></a>
-  <a href="https://github.com/Gill-Bates/xcaddy/actions/workflows/build.yml"><img src="https://github.com/Gill-Bates/xcaddy/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/Gill-Bates/xcaddy/actions/workflows/02-check-updates.yml"><img src="https://github.com/Gill-Bates/xcaddy/actions/workflows/02-check-updates.yml/badge.svg" alt="Check Updates"></a>
+  <a href="https://github.com/Gill-Bates/xcaddy/actions/workflows/03-build.yml"><img src="https://github.com/Gill-Bates/xcaddy/actions/workflows/03-build.yml/badge.svg" alt="Build"></a>
 </p>
 
 Daily-checked, module-extended Caddy as the Debian package `xcaddy`, built with xcaddy on
@@ -13,10 +13,10 @@ GitHub-hosted runners and served from a GPG-signed APT repository on GitHub Page
 
 Two workflows split the release pipeline:
 
-- `check-updates.yml` runs daily at 04:15 UTC. It compares the latest stable Caddy release and the build-input hash with the
-  signed public state and, only when a build is due (or a publication is unconfirmed), dispatches `build.yml`.
+- `02-check-updates.yml` runs daily at 04:15 UTC. It compares the latest stable Caddy release and the build-input hash with the
+  signed public state and, only when a build is due (or a publication is unconfirmed), dispatches `03-build.yml`.
   Its only write permission is `actions: write` for that dispatch.
-- `build.yml` is the build and publish pipeline. It runs on that dispatch, on `workflow_dispatch` (input `force_build`)
+- `03-build.yml` is the build and publish pipeline. It runs on that dispatch, on `workflow_dispatch` (input `force_build`)
   and on pushes to `main` that touch `config/`, `scripts/`, `packaging/`, `apt/` or the workflow. Its `check-version` job repeats
   the decision against the public and staged state, so every run stays idempotent.
 
@@ -33,10 +33,11 @@ check-version -> build (amd64, arm64) -> package -> install-test, trivy-scan
 - `check-version` compares the latest stable Caddy release and a hash of the build inputs (module list,
   build and packaging files, Go and xcaddy versions) with the public `release-manifest.json`.
   Nothing changed: the run ends successfully with "No new version".
-- `github-release` runs last, only on the default branch and only after this run published a new package and
-  `verify-status` proved the signed PUBLISHED status. It creates or updates the release `v<package version>`
-  (for example `v2.11.9+xcaddy.1`) with notes and the `.deb` and `SHA256SUMS-*` files. Runs that publish nothing new,
-  including a pure recovery of an earlier stage, create no release.
+- `github-release` runs last, only on the default branch and only after `verify-status` proved the signed PUBLISHED status
+  and this run published a package: either a new one (`sign-and-publish`) or one staged by an earlier failed run
+  (`recover-stage`). It creates or updates the release `v<package version>` (for example `v2.11.9+xcaddy.1`) with notes
+  and the `.deb` and `SHA256SUMS-*` files; a recovery run takes them from `recover-stage`, which re-uploads the bundle of the
+  source run, so only that job needs `actions: read`. Unchanged runs create no release.
 - Publishing needs both architectures, passing tests, a passing Trivy gate and valid packages.
 - Runs are serialized and never cancelled; GitHub keeps one waiting run, so a newer run replaces a waiting `workflow_dispatch` with `force_build`. Dispatch it again if it was replaced.
   A failed run never touches the published state; the state lives on the `apt-repo` branch (reprepro
@@ -47,8 +48,8 @@ check-version -> build (amd64, arm64) -> package -> install-test, trivy-scan
 - `stable` holds only the newest version per architecture; reprepro drops older ones, which is the retention.
   A replaced `.deb` stays downloadable while an old index still names it (14 days after the switch), so
   clients with an older `apt update` do not fail.
-- `ci.yml` validates pull requests without secrets (ruff, pytest, ShellCheck, actionlint, probe build,
-  install and upgrade test with a throwaway key). `security.yml` rescans the published packages weekly.
+- `01-ci.yml` validates pull requests without secrets (ruff, pytest, ShellCheck, actionlint, probe build,
+  install and upgrade test with a throwaway key). `04-security.yml` rescans the published packages weekly.
 - No separate `pages.yml`: the Pages deployment is one job that needs the signed artifact of the same run.
 
 Runners: `ubuntu-26.04` and `ubuntu-26.04-arm` (labels listed in the runner-images README; `actionlint`
@@ -190,7 +191,7 @@ packages on the host and therefore needs `--allow-host-changes`; run it only in 
 | Pages deploy failed after the push to `apt-repo` | Re-run the failed `deploy-pages` job; the artifact is from the same run |
 | `Hash Sum mismatch` on clients | Run `apt update` again; by-hash metadata keeps old index files reachable |
 | Status stays DEPLOYED | `verify-publication` failed; the next run detects it (`recover`), re-stages the last signed snapshot with the packages from the `release-bundle` artifact of its build run and confirms |
-| `recover-stage` cannot download `release-bundle` | The build run's artifacts expired (90 days); dispatch `build.yml` with `force_build`, which publishes the next revision |
+| `recover-stage` cannot download `release-bundle` | The build run's artifacts expired (90 days); dispatch `03-build.yml` with `force_build`, which publishes the next revision |
 | Scheduled run did nothing | No new stable Caddy and no input change (see the job summary) |
 
 Recovery of an older package: take the `.deb` from the workflow artifacts (90 days) and publish it
