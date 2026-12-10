@@ -1,6 +1,6 @@
 # .github/workflows/02-check-updates.yml: daily check that dispatches 03-build.yml.
 name: 02 · Check for Caddy updates
-run-name: 02 · Check for Caddy updates (${{ github.event_name }})
+run-name: "02 · Check for Caddy updates #${{ github.run_number }} (${{ github.event_name }})"
 
 on:
   schedule:

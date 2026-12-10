@@ -1,6 +1,6 @@
 # .github/workflows/01-ci.yml: runs on pushes to main and PRs; also called by 03-build.yml before a build.
 name: 01 · Tests and quality checks
-run-name: 01 · Tests and quality checks (${{ github.event_name }})
+run-name: "01 · Tests and quality checks #${{ github.run_number }} (${{ github.event_name }})"
 
 on:
   push:

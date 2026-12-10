@@ -1,6 +1,6 @@
 # .github/workflows/04-security.yml: weekly rescan of the published packages.
 name: 04 · Weekly security rescan
-run-name: 04 · Weekly security rescan (${{ github.event_name }})
+run-name: "04 · Weekly security rescan #${{ github.run_number }} (${{ github.event_name }})"
 
 on:
   schedule:

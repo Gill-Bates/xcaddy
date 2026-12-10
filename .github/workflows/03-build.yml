@@ -1,6 +1,6 @@
 # .github/workflows/03-build.yml: build, sign and publish APT packages; starts only via workflow_dispatch (02-check-updates.yml or manual).
 name: 03 · Build and publish APT packages
-run-name: 03 · Build and publish APT packages (${{ github.event_name }})
+run-name: "03 · Build and publish APT packages #${{ github.run_number }} (${{ github.event_name }})"
 
 on:
   workflow_dispatch:
