@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       force_build:
-        description: Rebuild even if neither Caddy nor the build inputs changed
+        description: Force a new build revision even without changes? (published only together with Override)
         type: boolean
         default: false
       override_release:
@@ -611,8 +611,62 @@ jobs:
           echo "ERROR: the public URL does not serve the signed PUBLISHED status for $RELEASE_ID" >&2
           exit 1
 
+  # The release page mirrors the published package; the workflow's release-publish group already serializes it with the publish.
+  github-release:
+    needs: [check-version, sign-and-publish, recover-stage, trivy-scan, verify-status]
+    if: ${{ !cancelled() && needs.verify-status.result == 'success' && needs.check-version.outputs.publish == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the signed public state
+        env:
+          KEY_ID: ${{ vars.APT_GPG_KEY_ID }}
+          PKG_VERSION: ${{ needs.check-version.outputs.package_version }}
+          RELEASE_ID: ${{ needs.sign-and-publish.outputs.release_id || needs.recover-stage.outputs.release_id }}
+        run: |
+          python3 scripts/publish.py fetch-public "$PUBLIC_URL" --out published --fingerprint "$KEY_ID"
+          jq -e --arg id "$RELEASE_ID" --arg v "$PKG_VERSION" \
+            '.release_id == $id and .package_version == $v' published/release-manifest.json
+          jq -e --arg id "$RELEASE_ID" '.release_id == $id and .status == "PUBLISHED"' published/release-status.json
+      - name: Download the published packages and check them against the signed manifest
+        env:
+          PKG_VERSION: ${{ needs.check-version.outputs.package_version }}
+        run: |
+          python3 scripts/github_release.py assets --manifest published/release-manifest.json \
+            --package-version "$PKG_VERSION" --assets-dir release-assets --url "$PUBLIC_URL"
+      # A recovery run builds nothing, so it has no scan reports; the notes then say so.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.trivy-scan.result == 'success'
+        with:
+          pattern: trivy-*
+          path: reports
+          merge-multiple: true
+      - name: Render the release notes
+        env:
+          PKG_VERSION: ${{ needs.check-version.outputs.package_version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 scripts/github_release.py notes --manifest published/release-manifest.json \
+            --package-version "$PKG_VERSION" --repository "$REPOSITORY" --reports reports \
+            --modules config/modules.txt --lock-file config/modules.lock --out release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Create or complete the GitHub Release (draft first, then publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKG_VERSION: ${{ needs.check-version.outputs.package_version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 scripts/github_release.py publish --manifest published/release-manifest.json \
+            --package-version "$PKG_VERSION" --repository "$REPOSITORY" --assets-dir release-assets \
+            --notes release-notes.md
+
   summary:
-    needs: [check-version, ci-gate, build, package, install-test, trivy-scan, sign-and-publish, deploy-pages, verify-publication, confirm-published, deploy-status, verify-status]
+    needs: [check-version, ci-gate, build, package, install-test, trivy-scan, sign-and-publish, deploy-pages, verify-publication, confirm-published, deploy-status, verify-status, github-release]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -625,6 +679,7 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           DEPLOY_STATUS: ${{ needs.deploy-status.result }}
           VERIFY_STATUS: ${{ needs.verify-status.result }}
+          RELEASE_RESULT: ${{ needs.github-release.result }}
           CI_GATE: ${{ needs.ci-gate.result }}
           PUBLISH: ${{ needs.check-version.outputs.publish }}
           BUILD_RESULT: ${{ needs.build.result }}
@@ -638,6 +693,9 @@ jobs:
               exit 1
             fi
             echo "### Test run: built and tested, nothing published" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$VERIFY_STATUS" == "success" && ( "${RELEASE_RESULT:-}" == "failure" || "${RELEASE_RESULT:-}" == "cancelled" ) ]]; then
+            echo "### Failed: the packages are published and confirmed, but the GitHub Release is incomplete; re-run the failed job (it is idempotent)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           elif [[ " $RESULTS " == *" failure "* || " $RESULTS " == *" cancelled "* ]]; then
             echo "### Failed: the public state may already be DEPLOYED but is not confirmed as PUBLISHED; the next run recovers" >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -645,6 +703,9 @@ jobs:
             echo "### No new version: nothing to build" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$DEPLOY_STATUS" != "success" || "$VERIFY_STATUS" != "success" ]]; then
             echo "### Failed: a release was required but the PUBLISHED status was not deployed and verified" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          elif [[ "${RELEASE_RESULT:-}" != "success" ]]; then
+            echo "### Failed: the packages are published and confirmed, but no GitHub Release was created" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           else
             echo "### Succeeded: release published and confirmed" >> "$GITHUB_STEP_SUMMARY"

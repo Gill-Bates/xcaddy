@@ -577,7 +577,13 @@ def _mutate(workflow, mutation):
 def test_nothing_is_published_from_a_branch_other_than_the_default_branch():
     workflow = _load_workflow("03-build.yml")
     publishers = {name for name, job in workflow["jobs"].items() if _publishes(job)}
-    assert {"sign-and-publish", "deploy-pages", "confirm-published", "deploy-status"} <= publishers
+    assert {
+        "sign-and-publish",
+        "deploy-pages",
+        "confirm-published",
+        "deploy-status",
+        "github-release",
+    } <= publishers
     assert _ungated_publishers(workflow) == []
     # recover-stage stages the Pages artifact without a write scope, so it is gated explicitly.
     assert _directly_gated(workflow["jobs"]["recover-stage"]["if"])
@@ -623,6 +629,7 @@ def test_publishing_jobs_only_update_the_apt_repository_and_pages():
         "deploy-pages",
         "confirm-published",
         "deploy-status",
+        "github-release",
     }
     uploads = [
         step["with"]
@@ -726,20 +733,32 @@ def test_a_test_run_reports_built_and_tested_without_publishing(
         "deploy_status",
         "verify_status",
         "ci_gate",
+        "release",
         "code",
         "outcome",
     ),
     [
-        ("true", "false", "success", "success", "success", "success", 0, "Succeeded"),
-        ("false", "true", "success skipped", "success", "success", "skipped", 0, "Succeeded"),
-        ("false", "false", "success skipped", "skipped", "skipped", "skipped", 0, "No new version"),
-        ("true", "false", "success failure", "skipped", "skipped", "failure", 1, "CI gate failed"),
-        ("true", "false", "success failure", "success", "failure", "success", 1, "Failed"),
-        ("true", "false", "success skipped", "success", "skipped", "success", 1, "Failed"),
+        ("true", "false", "success", "success", "success", "success", "success", 0, "Succeeded"),
+        ("false", "true", "success", "success", "success", "skipped", "success", 0, "Succeeded"),
+        ("false", "false", "success", "skipped", "skipped", "skipped", "skipped", 0, "No new"),
+        ("true", "false", "failure", "skipped", "skipped", "failure", "skipped", 1, "CI gate"),
+        ("true", "false", "failure", "success", "failure", "success", "skipped", 1, "Failed"),
+        ("true", "false", "skipped", "success", "skipped", "success", "skipped", 1, "Failed"),
+        ("true", "false", "failure", "success", "success", "success", "failure", 1, "Release is"),
+        ("true", "false", "success", "success", "success", "success", "skipped", 1, "no GitHub"),
     ],
 )
 def test_summary_reports_the_apt_publication_outcome(
-    tmp_path, should_build, recover, results, deploy_status, verify_status, ci_gate, code, outcome
+    tmp_path,
+    should_build,
+    recover,
+    results,
+    deploy_status,
+    verify_status,
+    ci_gate,
+    release,
+    code,
+    outcome,
 ):
     jobs = _load_workflow("03-build.yml")["jobs"]
     assert set(_needs(jobs["summary"])) <= jobs.keys()
@@ -755,6 +774,7 @@ def test_summary_reports_the_apt_publication_outcome(
             "DEPLOY_STATUS": deploy_status,
             "VERIFY_STATUS": verify_status,
             "CI_GATE": ci_gate,
+            "RELEASE_RESULT": release,
             "PUBLISH": "true",
             "BUILD_RESULT": "success",
         },
@@ -1038,3 +1058,129 @@ def test_the_build_workflow_publishes_to_the_url_the_scripts_verify():
     from common import PUBLIC_URL
 
     assert _load_workflow("03-build.yml")["env"]["PUBLIC_URL"] == PUBLIC_URL
+
+
+def test_the_release_job_runs_only_after_a_confirmed_publication_on_the_default_branch():
+    workflow = _load_workflow("03-build.yml")
+    jobs = workflow["jobs"]
+    job = jobs["github-release"]
+    condition = re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", job["if"].strip())
+    assert _directly_gated(condition)
+    assert "needs.check-version.outputs.publish == 'true'" in condition
+    assert "needs.verify-status.result == 'success'" in condition
+    assert {"verify-status", "check-version"} <= set(_needs(job))
+    assert "github-release" in _needs(jobs["summary"])
+    assert job["permissions"] == {"contents": "write"}
+    assert "environment" not in job
+    assert "secrets." not in json.dumps(job)
+    assert _gated_on_publish(jobs, "github-release")
+
+
+def test_only_the_release_job_calls_the_release_script_and_no_workflow_knows_a_release_token():
+    for path in (Path(__file__).resolve().parent.parent / ".github").rglob("*.y*ml"):
+        text = path.read_text(encoding="utf-8")
+        assert "RELEASE_TOKEN" not in text
+        assert not re.search(r"environment:\s*\n?\s*(name:\s*)?github-release", text)
+    for name, job in _load_workflow("03-build.yml")["jobs"].items():
+        if name != "github-release" and "steps" in job:
+            assert "github_release.py" not in _step_text(job)
+    token_steps = [
+        step
+        for step in _load_workflow("03-build.yml")["jobs"]["github-release"]["steps"]
+        if "github.token" in json.dumps(step.get("env", {}))
+    ]
+    assert [step["name"] for step in token_steps] == [
+        "Create or complete the GitHub Release (draft first, then publish)"
+    ]
+
+
+def _manifest(version="2.10.2+xcaddy.1"):
+    return {
+        "release_id": "0123456789abcdef",
+        "caddy_version": version.split("+", 1)[0],
+        "package_version": version,
+        "source_run_id": "42",
+        "packages": {
+            f"xcaddy_{version}_amd64.deb": "a" * 64,
+            f"xcaddy_{version}_arm64.deb": "b" * 64,
+            "xcaddy_2.10.1+xcaddy.1_amd64.deb": "c" * 64,
+        },
+    }
+
+
+def test_release_assets_are_the_two_signed_debs_and_their_checksum_file():
+    import github_release as gr
+
+    debs = gr.expected_debs(_manifest(), "2.10.2+xcaddy.1")
+    assert sorted(debs) == [
+        "xcaddy_2.10.2+xcaddy.1_amd64.deb",
+        "xcaddy_2.10.2+xcaddy.1_arm64.deb",
+    ]
+    assets = gr.expected_assets(debs, "c" * 64)
+    assert sorted(assets) == [
+        "SHA256SUMS",
+        "xcaddy_2.10.2.xcaddy.1_amd64.deb",
+        "xcaddy_2.10.2.xcaddy.1_arm64.deb",
+    ]
+    assert all(re.fullmatch(r"[A-Za-z0-9._-]+", name) for name in assets)
+    lines = gr.checksums_text(debs).splitlines()
+    assert lines[0] == f"{'a' * 64}  xcaddy_2.10.2.xcaddy.1_amd64.deb"
+    assert {line.split("  ")[1] for line in lines} <= set(assets)
+    with pytest.raises(ScriptError, match="not 2.10.3"):
+        gr.expected_debs(_manifest(), "2.10.3+xcaddy.1")
+    missing = _manifest()
+    del missing["packages"]["xcaddy_2.10.2+xcaddy.1_arm64.deb"]
+    with pytest.raises(ScriptError, match="lacks"):
+        gr.expected_debs(missing, "2.10.2+xcaddy.1")
+
+
+def test_release_plan_is_idempotent_and_never_overwrites_a_published_release():
+    import github_release as gr
+
+    expected = {"a.deb": "1" * 64, "SHA256SUMS": "2" * 64}
+    assert gr.plan_release(None, expected) == "create"
+    assert gr.plan_release({"draft": False, "assets": dict(expected)}, expected) == "noop"
+    assert gr.plan_release({"draft": True, "assets": {"a.deb": "1" * 64}}, expected) == "complete"
+    for assets in ({"a.deb": "1" * 64}, {**expected, "a.deb": "9" * 64}, {**expected, "x": "1"}):
+        with pytest.raises(ScriptError, match="does not match"):
+            gr.plan_release({"draft": False, "assets": assets}, expected)
+
+
+def test_only_the_newest_package_version_becomes_latest(monkeypatch):
+    import github_release as gr
+
+    assert gr.is_newest("2.10.2+xcaddy.2", ["2.10.2+xcaddy.1", "2.10.1+xcaddy.3"])
+    assert not gr.is_newest("2.10.2+xcaddy.1", ["2.10.2+xcaddy.2"])
+    assert gr.is_newest("2.10.2+xcaddy.1", [])
+
+
+def test_release_notes_cover_summary_install_modules_scan_upstream_and_checksums(tmp_path):
+    import github_release as gr
+    import modules_table
+    from common import repo_root
+
+    root = repo_root()
+    rows = modules_table.module_rows(root / "config/modules.txt", root / "config/modules.lock")
+    manifest = _manifest()
+    debs = gr.expected_debs(manifest, manifest["package_version"])
+    notes = gr.render_notes(
+        manifest=manifest,
+        rows=rows,
+        modules_markdown=modules_table.readme_table(rows),
+        debs=debs,
+        run_url="https://github.com/Gill-Bates/xcaddy/actions/runs/42",
+        trivy={"amd64": (0, 0), "arm64": None},
+    )
+    for part in (
+        "## Release Status",
+        "apt install xcaddy",
+        "https://gill-bates.github.io/xcaddy/gpg.key",
+        modules_table.readme_table(rows).splitlines()[0],
+        "| linux/amd64 | ✅ 0 | ✅ 0 |",
+        "| linux/arm64 | Unknown | Unknown | Scan unavailable |",
+        "https://github.com/caddyserver/caddy/releases/tag/v2.10.2",
+        "/actions/runs/42",
+        f"{'a' * 64}  xcaddy_2.10.2.xcaddy.1_amd64.deb",
+        "`+` in the APT filename written as `.`",
+    ):
+        assert part in notes
