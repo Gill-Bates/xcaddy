@@ -46,8 +46,8 @@ Upgrade with `sudo apt update && sudo apt upgrade`. The package replaces the off
 
 - `02-check-updates.yml` runs daily at 04:23 UTC and dispatches `03-build.yml` only when the latest stable Caddy release,
   the build inputs or an unconfirmed publication call for a build.
-- `03-build.yml` builds, tests, scans and signs the packages, publishes them to GitHub Pages, verifies the public result and
-  then creates the GitHub Release `v<version>+xcaddy.<revision>`. It runs on that dispatch, on pushes to `main` that touch
+- `03-build.yml` builds, tests, scans and signs the packages, publishes them as an APT repository on GitHub Pages and
+  verifies the public PUBLISHED status. It runs on that dispatch, on pushes to `main` that touch
   `config/`, `scripts/`, `packaging/`, `apt/` or the workflow, and manually. It publishes from `main` only.
 - Idempotent: every run first compares the published state with the latest Caddy release and the build inputs. An unchanged
   run builds, uploads and releases nothing, and runs are serialized, so a queued run decides on what the previous one published.
@@ -64,9 +64,6 @@ Pipeline details and conventions: [.github/AGENTS.md](.github/AGENTS.md).
 4. Branch protection on `main`: no force pushes. Do not protect the `apt-repo` branch against the workflow token.
 5. Secrets in `apt-publish`: `APT_GPG_PRIVATE_KEY`, `APT_GPG_PASSPHRASE`. Repository variable `APT_GPG_KEY_ID`: the full 40-hex
    primary fingerprint, required before the first release; every workflow trusts only that signer.
-6. Optional repository secret `RELEASE_TOKEN`: a fine-grained token with `contents: write` and `workflows: write` (classic: `repo` and
-   `workflow`). The `github-release` job uses it, else `GITHUB_TOKEN`, which GitHub can reject (403) when the tagged commit changes
-   workflow files.
 
 Create the signing key once:
 
@@ -82,3 +79,7 @@ rm -rf "$GNUPGHOME"
 Set the fingerprint as `APT_GPG_KEY_ID` **before the first release** (bootstrap: it is read from your own local key,
 never from the published `gpg.key`); every workflow, including the weekly rescan, fails without it and trusts only
 manifests and indexes signed by exactly that key.
+
+<br>
+<hr/>
+<p align="center">© 2026 by Gill-Bates</p>

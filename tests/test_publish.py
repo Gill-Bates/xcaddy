@@ -8,6 +8,7 @@ import copy
 import json
 import re
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -603,15 +604,29 @@ def test_the_branch_gate_check_detects_a_publish_path_from_any_branch(mutation):
     assert _ungated_publishers(mutated) != []
 
 
-def test_the_github_release_follows_a_proven_publication_with_a_contents_only_scope():
-    job = _load_workflow("03-build.yml")["jobs"]["github-release"]
-    assert job["permissions"] == {"contents": "write"}
-    assert {"verify-status", "sign-and-publish", "recover-stage"} <= set(_needs(job))
-    assert "needs.verify-status.result == 'success'" in job["if"]
-    # A recovery publishes too; its packages come from recover-stage, never from another run.
-    assert "run-id" not in json.dumps(job)
-    assert DEFAULT_BRANCH_GATE in job["if"]
-    assert "secrets.RELEASE_TOKEN != '' && secrets.RELEASE_TOKEN || github.token" in json.dumps(job)
+def test_publishing_jobs_only_update_the_apt_repository_and_pages():
+    jobs = _load_workflow("03-build.yml")["jobs"]
+    assert {name for name, job in jobs.items() if _publishes(job)} == {
+        "sign-and-publish",
+        "deploy-pages",
+        "confirm-published",
+        "deploy-status",
+    }
+    uploads = [
+        step["with"]
+        for step in jobs["prepare-apt-repository"]["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    assert any(upload["name"] == "release-bundle" for upload in uploads)
+    recovery = jobs["recover-stage"]
+    downloads = [
+        step["with"]
+        for step in recovery["steps"]
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    ]
+    assert any(
+        download["name"] == "release-bundle" and "run-id" in download for download in downloads
+    )
 
 
 def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary():
@@ -632,9 +647,50 @@ def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary()
             assert _needs(job), f"{name} has no gate"
 
 
-def test_summary_reports_a_failed_github_release():
+@pytest.mark.parametrize(
+    (
+        "should_build",
+        "recover",
+        "results",
+        "deploy_status",
+        "verify_status",
+        "ci_gate",
+        "code",
+        "outcome",
+    ),
+    [
+        ("true", "false", "success", "success", "success", "success", 0, "Succeeded"),
+        ("false", "true", "success skipped", "success", "success", "skipped", 0, "Succeeded"),
+        ("false", "false", "success skipped", "skipped", "skipped", "skipped", 0, "No new version"),
+        ("true", "false", "success failure", "skipped", "skipped", "failure", 1, "CI gate failed"),
+        ("true", "false", "success failure", "success", "failure", "success", 1, "Failed"),
+        ("true", "false", "success skipped", "success", "skipped", "success", 1, "Failed"),
+    ],
+)
+def test_summary_reports_the_apt_publication_outcome(
+    tmp_path, should_build, recover, results, deploy_status, verify_status, ci_gate, code, outcome
+):
     jobs = _load_workflow("03-build.yml")["jobs"]
-    assert "github-release" in _needs(jobs["summary"])
+    assert set(_needs(jobs["summary"])) <= jobs.keys()
+    assert {"deploy-status", "verify-status"} <= set(_needs(jobs["summary"]))
+    summary = tmp_path / "summary.md"
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", jobs["summary"]["steps"][0]["run"]],
+        env={
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "SHOULD_BUILD": should_build,
+            "RECOVER": recover,
+            "RESULTS": results,
+            "DEPLOY_STATUS": deploy_status,
+            "VERIFY_STATUS": verify_status,
+            "CI_GATE": ci_gate,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == code, result.stderr
+    assert outcome in summary.read_text(encoding="utf-8")
 
 
 class FakeGh:
