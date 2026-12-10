@@ -618,8 +618,10 @@ def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary()
     jobs = _load_workflow("03-build.yml")["jobs"]
     # The only unconditional gates: build (should_build) and recover-stage (recover).
     assert "should_build == 'true'" in jobs["build"]["if"]
+    assert "should_build == 'true'" in jobs["ci-gate"]["if"]
+    assert "ci-gate" in _needs(jobs["build"])
     assert "recover == 'true'" in jobs["recover-stage"]["if"]
-    roots = {"check-version", "build", "recover-stage", "summary"}
+    roots = {"check-version", "build", "recover-stage", "summary", "notify-failure"}
     for name, job in jobs.items():
         if name in roots:
             continue
@@ -628,6 +630,82 @@ def test_an_unchanged_run_skips_every_job_except_the_version_check_and_summary()
             assert SUCCESS_TERM.search(condition), f"{name} can run without a published package"
         else:
             assert _needs(job), f"{name} has no gate"
+
+
+def test_the_release_runs_in_a_dedicated_environment_and_summary_reports_its_failure():
+    jobs = _load_workflow("03-build.yml")["jobs"]
+    assert jobs["github-release"]["environment"] == "github-release"
+    assert "github-release" in _needs(jobs["summary"])
+
+
+class FakeGh:
+    """Stands in for the gh CLI: one release with draft state and asset names."""
+
+    def __init__(self, release=None):
+        self.release, self.calls = release, []
+
+    def __call__(self, cmd, **_):
+        import subprocess
+
+        args = list(cmd)[1:]
+        self.calls.append(args)
+        if args[:2] == ["release", "view"]:
+            if self.release is None:
+                return subprocess.CompletedProcess(cmd, 1, "", "release not found")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(self.release), "")
+        if args[:2] == ["release", "create"]:
+            self.release = {"isDraft": True, "assets": []}
+        elif args[:2] == ["release", "upload"]:
+            names = [Path(a).name for a in args[3:]]
+            self.release["assets"] += [{"name": n} for n in names]
+        elif args[:2] == ["release", "edit"]:
+            self.release["isDraft"] = False
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+def _bundle(tmp_path):
+    pv = "2.11.9+xcaddy.1"
+    for arch in ("amd64", "arm64"):
+        (tmp_path / f"xcaddy_{pv}_{arch}.deb").write_bytes(b"deb")
+        (tmp_path / f"SHA256SUMS-{arch}").write_text("sum")
+    import github_release
+
+    return github_release.expected_assets(tmp_path, pv)
+
+
+def test_a_new_release_is_drafted_completed_then_published(tmp_path, monkeypatch):
+    import github_release
+
+    fake = FakeGh()
+    monkeypatch.setattr(github_release, "run", fake)
+    assets = _bundle(tmp_path)
+    assert github_release.publish("v1", "t", tmp_path / "n.md", "sha", assets) == "published"
+    assert fake.release["isDraft"] is False
+    assert len(fake.release["assets"]) == 4
+    assert fake.calls[1][:4] == ["release", "create", "v1", "--draft"]
+
+
+def test_a_complete_release_is_left_untouched_and_an_incomplete_one_is_topped_up(
+    tmp_path, monkeypatch
+):
+    import github_release
+
+    assets = _bundle(tmp_path)
+    done = FakeGh({"isDraft": False, "assets": [{"name": a.name} for a in assets]})
+    monkeypatch.setattr(github_release, "run", done)
+    assert github_release.publish("v1", "t", tmp_path / "n.md", "sha", assets) == "unchanged"
+    assert [c[:2] for c in done.calls] == [["release", "view"]]
+    partial = FakeGh({"isDraft": False, "assets": [{"name": assets[0].name}]})
+    monkeypatch.setattr(github_release, "run", partial)
+    assert github_release.publish("v1", "t", tmp_path / "n.md", "sha", assets) == "uploaded"
+    assert all(c[:2] != ["release", "edit"] for c in partial.calls)
+
+
+def test_a_missing_package_stops_the_release_before_any_gh_call(tmp_path):
+    import github_release
+
+    with pytest.raises(github_release.ScriptError, match="missing"):
+        github_release.expected_assets(tmp_path, "2.11.9+xcaddy.1")
 
 
 def test_release_notes_name_version_upstream_modules_and_run():
@@ -653,7 +731,12 @@ def test_check_updates_can_only_dispatch_the_build():
     dispatchers = {}
     for name, job in workflow["jobs"].items():
         assert "environment" not in job and "secrets." not in json.dumps(job)
-        writes = {s: v for s, v in (job.get("permissions") or {}).items() if v == "write"}
+        # issues: write only reports failures of unattended runs.
+        writes = {
+            s: v
+            for s, v in (job.get("permissions") or {}).items()
+            if v == "write" and s != "issues"
+        }
         if writes:
             dispatchers[name] = writes
     assert dispatchers == {"trigger-build": {"actions": "write"}}

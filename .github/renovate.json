@@ -50,7 +50,7 @@
             "description": "Pinned module versions in config/modules.txt",
             "managerFilePatterns": ["/^config/modules\\.txt$/"],
             "matchStrings": [
-                "^(?<depName>github\\.com/[^/@\\s]+/[^/@\\s]+)@(?<currentValue>v[0-9][^\\s#]*)"
+                "(?:^|\\n)(?<depName>github\\.com/[^/@\\s]+/[^/@\\s]+)@(?<currentValue>v[0-9][^\\s#]*)"
             ],
             "datasourceTemplate": "go",
             "versioningTemplate": "semver"
@@ -58,7 +58,7 @@
         {
             "customType": "regex",
             "description": "actionlint version pinned in 01-ci.yml",
-            "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+            "managerFilePatterns": ["/^\\.github/workflows/01-ci\\.yml$/"],
             "matchStrings": [
                 "ACTIONLINT_VERSION: (?<currentValue>v[0-9.]+)"
             ],

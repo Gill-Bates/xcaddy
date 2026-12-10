@@ -1,3 +1,4 @@
+# .github/workflows/03-build.yml: build, sign, publish and release; started by 02-check-updates.yml.
 name: build
 run-name: build xcaddy (${{ github.event_name }})
 
@@ -26,6 +27,10 @@ concurrency:
 
 env:
   PUBLIC_URL: https://gill-bates.github.io/xcaddy
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   check-version:
@@ -79,10 +84,16 @@ jobs:
         id: latest
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: echo "version=$(python3 scripts/check_version.py latest | tail -n 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(python3 scripts/check_version.py latest | tail -n 1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERROR: unexpected Caddy version '$version'" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build input hash
         id: hash
-        run: echo "inputs_hash=$(python3 scripts/check_version.py inputs-hash | tail -n 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          hash=$(python3 scripts/check_version.py inputs-hash | tail -n 1)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: unexpected inputs hash '$hash'" >&2; exit 1; }
+          echo "inputs_hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Decide
         id: decide
         env:
@@ -93,8 +104,18 @@ jobs:
           python3 scripts/check_version.py decide --latest "$LATEST" --state published/release-manifest.json --status published/release-status.json \
             --staged repo-state/release-manifest.json --inputs-hash "$INPUTS_HASH" --force "$FORCE"
 
-  build:
+  # The exact commit being built must pass the PR gate; unchanged and recovery runs skip it.
+  ci-gate:
     needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/01-ci.yml
+    with:
+      skip-probe-build: true
+
+  build:
+    needs: [check-version, ci-gate]
     if: needs.check-version.outputs.should_build == 'true'
     strategy:
       fail-fast: true
@@ -595,6 +616,7 @@ jobs:
     if: ${{ !cancelled() && needs.verify-status.result == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    environment: github-release
     permissions:
       contents: write
     steps:
@@ -605,7 +627,7 @@ jobs:
         with:
           name: ${{ needs.sign-and-publish.result == 'success' && 'release-bundle' || 'release-bundle-recovered' }}
           path: bundle
-      - name: Create or update the GitHub Release
+      - name: Create or complete the GitHub Release (draft, verify assets, publish)
         env:
           # A PAT is preferred: tagging a commit that changes workflow files needs workflows:write.
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN != '' && secrets.RELEASE_TOKEN || github.token }}
@@ -616,35 +638,13 @@ jobs:
           INPUTS_HASH: ${{ needs.recover-stage.outputs.inputs_hash || needs.check-version.outputs.inputs_hash }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          tag="v${PKG_VERSION}"
           python3 scripts/release_notes.py --package-version "$PKG_VERSION" --caddy-version "$CADDY_VERSION" \
             --inputs-hash "$INPUTS_HASH" --run-url "$RUN_URL" --out notes.md
-          assets=(bundle/*.deb bundle/SHA256SUMS-*)
-          # An existing release with all assets is final; a repeat or re-run changes nothing.
-          if gh release view "$tag" --json assets --jq '.assets[].name' > existing.txt 2> err.txt; then
-            missing=()
-            for f in "${assets[@]}"; do
-              grep -qxF "$(basename "$f")" existing.txt || missing+=("$f")
-            done
-            if [ "${#missing[@]}" -eq 0 ]; then
-              echo "Release $tag is already complete; nothing to do"
-            else
-              gh release upload "$tag" "${missing[@]}" 2> err.txt || failed=1
-            fi
-          else
-            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --title "xcaddy $PKG_VERSION" \
-              --notes-file notes.md 2> err.txt || failed=1
-          fi
-          if [ -n "${failed:-}" ]; then
-            cat err.txt >&2
-            if grep -qE '403|Resource not accessible' err.txt; then
-              echo "::error::GitHub release mutation was denied (403 Resource not accessible by integration). Configure repository secret RELEASE_TOKEN with contents:write and workflows:write (or classic repo + workflow scope). The default GITHUB_TOKEN is not sufficient for all release/tag update paths, especially when tagging commits that modify workflow files." >&2
-            fi
-            exit 1
-          fi
+          python3 scripts/github_release.py --package-version "$PKG_VERSION" --bundle bundle \
+            --notes notes.md --target "$GITHUB_SHA"
 
   summary:
-    needs: [check-version, build, package, install-test, trivy-scan, sign-and-publish, deploy-pages, verify-publication, confirm-published, deploy-status, verify-status]
+    needs: [check-version, ci-gate, build, package, install-test, trivy-scan, sign-and-publish, deploy-pages, verify-publication, confirm-published, deploy-status, verify-status, github-release]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -657,8 +657,16 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           DEPLOY_STATUS: ${{ needs.deploy-status.result }}
           VERIFY_STATUS: ${{ needs.verify-status.result }}
+          CI_GATE: ${{ needs.ci-gate.result }}
+          RELEASE_RESULT: ${{ needs.github-release.result }}
         run: |
-          if [[ " $RESULTS " == *" failure "* || " $RESULTS " == *" cancelled "* ]]; then
+          if [[ "$CI_GATE" == "failure" ]]; then
+            echo "### Failed: the CI gate failed for this commit; nothing was built or published" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          elif [[ "$VERIFY_STATUS" == "success" && "$RELEASE_RESULT" != "success" ]]; then
+            echo "### Failed: published and confirmed, but the GitHub Release is missing; re-run the failed jobs" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          elif [[ " $RESULTS " == *" failure "* || " $RESULTS " == *" cancelled "* ]]; then
             echo "### Failed: the public state may already be DEPLOYED but is not confirmed as PUBLISHED; the next run recovers" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           elif [[ "$SHOULD_BUILD" == "false" && "$RECOVER" != "true" ]]; then
@@ -669,3 +677,19 @@ jobs:
           else
             echo "### Succeeded: release published and confirmed" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  notify-failure:
+    needs: summary
+    if: ${{ !cancelled() && failure() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/report-failure
+        with:
+          token: ${{ github.token }}

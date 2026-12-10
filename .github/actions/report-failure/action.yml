@@ -1,0 +1,25 @@
+name: report-failure
+description: Open or update one issue per failing workflow so unattended runs are noticed
+inputs:
+  token:
+    description: Token with issues write access
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        WORKFLOW: ${{ github.workflow }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        title="Workflow failed: ${WORKFLOW}"
+        body="Run: ${RUN_URL} (${GITHUB_EVENT_NAME})"
+        number=$(gh issue list --state open --search "\"${title}\" in:title" --json number,title \
+          --jq "[.[] | select(.title == \"${title}\")][0].number // empty")
+        if [ -n "$number" ]; then
+          gh issue comment "$number" --body "$body"
+        else
+          gh issue create --title "$title" --body "$body"
+        fi

@@ -1,9 +1,10 @@
+# .github/workflows/02-check-updates.yml: daily check that dispatches 03-build.yml.
 name: check-updates
 run-name: check for a new Caddy release (${{ github.event_name }})
 
 on:
   schedule:
-    - cron: "15 4 * * *"
+    - cron: "23 4 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -12,6 +13,10 @@ permissions: {}
 concurrency:
   group: check-updates
   cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   check-version:
@@ -43,10 +48,16 @@ jobs:
         id: latest
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: echo "version=$(python3 scripts/check_version.py latest | tail -n 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(python3 scripts/check_version.py latest | tail -n 1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERROR: unexpected Caddy version '$version'" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build input hash
         id: hash
-        run: echo "inputs_hash=$(python3 scripts/check_version.py inputs-hash | tail -n 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          hash=$(python3 scripts/check_version.py inputs-hash | tail -n 1)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: unexpected inputs hash '$hash'" >&2; exit 1; }
+          echo "inputs_hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Decide
         id: decide
         env:
@@ -76,3 +87,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
           REF: ${{ github.event.repository.default_branch }}
         run: gh workflow run 03-build.yml --ref "$REF"
+
+  notify-failure:
+    needs: [check-version, trigger-build]
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/report-failure
+        with:
+          token: ${{ github.token }}

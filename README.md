@@ -78,17 +78,3 @@ rm -rf "$GNUPGHOME"
 Set the fingerprint as `APT_GPG_KEY_ID` **before the first release** (bootstrap: it is read from your own local key,
 never from the published `gpg.key`); every workflow, including the weekly rescan, fails without it and trusts only
 manifests and indexes signed by exactly that key.
-
-## Troubleshooting
-
-| Symptom | Action |
-| --- | --- |
-| Run ends with "No new version" | Nothing to do: no new stable Caddy and no input change |
-| Publish job: "refusing to publish unsigned" | Secrets missing in the `apt-publish` environment |
-| Status stays DEPLOYED | `verify-publication` failed; the next run recovers and confirms it |
-| `recover-stage` cannot download `release-bundle` | Artifacts expired (90 days); dispatch `03-build.yml` with `force_build` |
-| `Hash Sum mismatch` on clients | Run `apt update` again |
-| Release step fails with 403 | Set `RELEASE_TOKEN` as described above |
-| A queued `force_build` run disappeared | GitHub keeps one waiting run per group; dispatch it again |
-
-Development checks: `ruff check . && ruff format --check . && pytest -q`.
