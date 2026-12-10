@@ -18,7 +18,7 @@ Description: Caddy web server with additional plugins (custom build)
  coexist with the official caddy package.
 
 Package: xcaddy
-Version: 2.11.9+xcaddy.2
+Version: 2.11.9+xcaddy.3
 Architecture: amd64
 Maintainer: xcaddy maintainers <noreply@users.noreply.github.com>
 Installed-Size: 53711
@@ -29,11 +29,11 @@ Replaces: caddy
 Homepage: https://github.com/Gill-Bates/xcaddy
 Priority: optional
 Section: httpd
-Filename: pool/main/x/xcaddy/xcaddy_2.11.9+xcaddy.2_amd64.deb
-Size: 14079568
-SHA256: 67c527c22776fd483b22e6b8f1d37c7c3bd3438d8d6efe673be839083db1673f
-SHA1: 71df5a685dd6360315e4a883bf6a00a090c77d12
-MD5sum: 573ac52d7bfa70f5ff1ccf0f06880c48
+Filename: pool/main/x/xcaddy/xcaddy_2.11.9+xcaddy.3_amd64.deb
+Size: 14079268
+SHA256: c1318ee088bc761107f4adb73088e92080f3e427b4b02a8c61200ba86b0589ad
+SHA1: b2897259ac4df5578ba868b4518f37e1f6e5b5fd
+MD5sum: 2bc5998816f4204c121e815dc4782b77
 Description: Caddy web server with additional modules (custom build)
  Module-extended Caddy web server built with xcaddy. It replaces the
  official caddy package while retaining its binary, service and data paths.
