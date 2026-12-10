@@ -1,14 +1,14 @@
 {
-  "release_id": "90f6373a268feda9",
+  "release_id": "867873a0d9743775",
   "caddy_version": "2.11.9",
-  "revision": 3,
-  "package_version": "2.11.9+xcaddy.3",
+  "revision": 4,
+  "package_version": "2.11.9+xcaddy.4",
   "inputs_hash": "5e4796d7356e59de0ca85e9d7c257f3936ee22226eeb650a27219cd4aede7089",
   "signing_fingerprint": "80258C5678946FB5D46944E2406B3BB84A2F8EAB",
   "packages": {
-    "xcaddy_2.11.9+xcaddy.3_amd64.deb": "c1318ee088bc761107f4adb73088e92080f3e427b4b02a8c61200ba86b0589ad",
-    "xcaddy_2.11.9+xcaddy.3_arm64.deb": "f6ed45d5c52d2ba3b2d3d45723107ef7ca468d4018c89b257dc5d4d6763c5388"
+    "xcaddy_2.11.9+xcaddy.4_amd64.deb": "e8c0de25cbe173ba00dfa7bb10b0534c391d36526b8a730859e5966479e6a55c",
+    "xcaddy_2.11.9+xcaddy.4_arm64.deb": "e2d5e06e2e601c81bf0c2a152cd2c13f3941e14e01c71d7a9f3b4f4e1ee69872"
   },
-  "source_commit": "e6a1356ff9ee21b45a0b769d4659eac39c90661a",
-  "source_run_id": "48532364000"
+  "source_commit": "280b458277191b33725ff6fb7bb1c8da19cb9bdb",
+  "source_run_id": "48547847078"
 }
