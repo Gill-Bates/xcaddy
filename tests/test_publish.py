@@ -1140,12 +1140,19 @@ def test_release_plan_is_idempotent_and_never_overwrites_a_published_release():
     import github_release as gr
 
     expected = {"a.deb": "1" * 64, "SHA256SUMS": "2" * 64}
-    assert gr.plan_release(None, expected) == "create"
-    assert gr.plan_release({"draft": False, "assets": dict(expected)}, expected) == "noop"
-    assert gr.plan_release({"draft": True, "assets": {"a.deb": "1" * 64}}, expected) == "complete"
+    title = gr.release_title("2.10.2")
+    assert title == "xcaddy v2.10.2"
+    published = {"draft": False, "name": title, "assets": dict(expected)}
+    assert gr.plan_release(None, expected, title) == "create"
+    assert gr.plan_release(published, expected, title) == "noop"
+    assert gr.plan_release({**published, "name": "xcaddy 2.10.2+xcaddy.1"}, expected, title) == (
+        "retitle"
+    )
+    draft = {"draft": True, "name": title, "assets": {"a.deb": "1" * 64}}
+    assert gr.plan_release(draft, expected, title) == "complete"
     for assets in ({"a.deb": "1" * 64}, {**expected, "a.deb": "9" * 64}, {**expected, "x": "1"}):
         with pytest.raises(ScriptError, match="does not match"):
-            gr.plan_release({"draft": False, "assets": assets}, expected)
+            gr.plan_release({**published, "assets": assets}, expected, title)
 
 
 def test_only_the_newest_package_version_becomes_latest(monkeypatch):
@@ -1188,6 +1195,9 @@ def test_release_notes_cover_summary_install_modules_scan_upstream_and_checksums
         assert part in notes
 
 
+TITLE = "xcaddy v2.10.2"
+
+
 class _FakeGitHub:
     """GitHub's releases API where the list endpoint lags: it never shows a just-created draft."""
 
@@ -1202,8 +1212,8 @@ class _FakeGitHub:
         monkeypatch.setattr(gr.time, "sleep", lambda _s: None)
         self.assets_dir = assets_dir
 
-    def seed(self, tag, *, draft, assets=()):
-        release = {"id": self.next_id, "tag_name": tag, "draft": draft, "assets": []}
+    def seed(self, tag, *, draft, assets=(), name=TITLE):
+        release = {"id": self.next_id, "tag_name": tag, "name": name, "draft": draft, "assets": []}
         self.next_id += 1
         self.releases[release["id"]] = release
         self.listed.add(release["id"])
@@ -1228,7 +1238,8 @@ class _FakeGitHub:
         self.calls.append((method, path, extra))
         if method == "POST":
             tag = next(v.split("=", 1)[1] for v in extra if v.startswith("tag_name="))
-            release_id = self.seed(tag, draft=True)
+            name = next(v.split("=", 1)[1] for v in extra if v.startswith("name="))
+            release_id = self.seed(tag, draft=True, name=name)
             self.listed.discard(release_id)
             return json.dumps(self.releases[release_id])
         if path.startswith("releases/assets/"):
@@ -1237,6 +1248,9 @@ class _FakeGitHub:
                 release["assets"] = [a for a in release["assets"] if a["id"] != asset_id]
             return ""
         release = self.releases[int(path.rsplit("/", 1)[1])]
+        for value in extra:
+            if method == "PATCH" and value.startswith("name="):
+                release["name"] = value.split("=", 1)[1]
         if method == "PATCH" and "draft=false" in extra:
             release["draft"] = False
             self.listed.add(release["id"])
@@ -1274,10 +1288,11 @@ def test_a_fresh_draft_is_addressed_by_id_although_the_list_does_not_show_it_yet
     version, assets_dir, notes, expected = release_files
     fake = _FakeGitHub(gr, monkeypatch, assets_dir, get_404s=2)
     fake.seed("v2.10.1+xcaddy.3", draft=False)
-    outcome = gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40)
+    outcome = gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40, TITLE)
     assert outcome == "created"
     created = next(r for r in fake.releases.values() if r["tag_name"] == f"v{version}")
     assert created["tag_name"] == f"v{version}" and not created["draft"]
+    assert created["name"] == TITLE
     assert sorted(a["name"] for a in created["assets"]) == sorted(expected)
     assert [c[0] for c in fake.calls].count("POST") == 1
     assert (
@@ -1293,7 +1308,7 @@ def test_a_persistent_404_after_creation_is_an_error_not_a_retry_loop(monkeypatc
     version, assets_dir, notes, expected = release_files
     _FakeGitHub(gr, monkeypatch, assets_dir, get_404s=99)
     with pytest.raises(ScriptError, match="404"):
-        gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40)
+        gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40, TITLE)
 
 
 def test_an_existing_asset_less_draft_is_completed_and_a_stale_asset_replaced(
@@ -1304,7 +1319,7 @@ def test_an_existing_asset_less_draft_is_completed_and_a_stale_asset_replaced(
     version, assets_dir, notes, expected = release_files
     fake = _FakeGitHub(gr, monkeypatch, assets_dir)
     release_id = fake.seed(f"v{version}", draft=True, assets=[("stale.txt", b"x")])
-    outcome = gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40)
+    outcome = gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40, TITLE)
     assert outcome == "completed"
     release = fake.releases[release_id]
     assert not release["draft"]
@@ -1326,8 +1341,28 @@ def test_a_complete_published_release_is_left_untouched(monkeypatch, release_fil
         draft=False,
         assets=[(n, (assets_dir / n).read_bytes()) for n in expected],
     )
-    assert gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40) == "unchanged"
+    assert (
+        gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40, TITLE)
+        == "unchanged"
+    )
     assert fake.calls == []
+
+
+def test_a_published_release_with_an_old_title_is_only_renamed(monkeypatch, release_files):
+    import github_release as gr
+
+    version, assets_dir, notes, expected = release_files
+    fake = _FakeGitHub(gr, monkeypatch, assets_dir)
+    release_id = fake.seed(
+        f"v{version}",
+        draft=False,
+        name=f"xcaddy {version}",
+        assets=[(n, (assets_dir / n).read_bytes()) for n in expected],
+    )
+    outcome = gr.publish_release("o/r", version, expected, assets_dir, notes, "f" * 40, TITLE)
+    assert outcome == "retitled"
+    assert fake.releases[release_id]["name"] == TITLE
+    assert fake.calls == [("PATCH", f"releases/{release_id}", ("-f", f"name={TITLE}"))]
 
 
 def _can_run(jobs, name, *, heal, memo=None):
@@ -1465,11 +1500,14 @@ def test_release_completeness_counts_only_a_published_release_with_all_assets(mo
         proc = subprocess.CompletedProcess([], returncode, stdout, stderr)
         monkeypatch.setattr(cv, "run", lambda *_a, **_k: proc)
 
-    answer(0, json.dumps({"draft": False, "assets": names}))
+    title = gr.release_title(manifest["caddy_version"])
+    answer(0, json.dumps({"name": title, "draft": False, "assets": names}))
     assert cv.release_complete("o/r", version, manifest)
-    answer(0, json.dumps({"draft": True, "assets": names}))
+    answer(0, json.dumps({"name": f"xcaddy {version}", "draft": False, "assets": names}))
     assert not cv.release_complete("o/r", version, manifest)
-    answer(0, json.dumps({"draft": False, "assets": names[:2]}))
+    answer(0, json.dumps({"name": title, "draft": True, "assets": names}))
+    assert not cv.release_complete("o/r", version, manifest)
+    answer(0, json.dumps({"name": title, "draft": False, "assets": names[:2]}))
     assert not cv.release_complete("o/r", version, manifest)
     answer(1, stderr="gh: Not Found (HTTP 404)")
     assert not cv.release_complete("o/r", version, manifest)

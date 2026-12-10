@@ -182,7 +182,7 @@ def decide(
 
 
 def release_complete(repository: str, package_version: str, manifest: dict[str, Any]) -> bool:
-    """True when a published GitHub Release for the version holds the expected asset names.
+    """True when a published GitHub Release for the version has the expected title and assets.
 
     The tags endpoint lists no draft, so a leftover draft counts as missing.
     """
@@ -191,7 +191,7 @@ def release_complete(repository: str, package_version: str, manifest: dict[str, 
     tag = github_release.tag_of(package_version)
     proc = run(
         ["gh", "api", f"repos/{repository}/releases/tags/{tag}", "--jq",
-         "{draft, assets: [.assets[].name]}"],
+         "{name, draft, assets: [.assets[].name]}"],
         check=False,
     )  # fmt: skip
     if proc.returncode != 0:
@@ -200,7 +200,8 @@ def release_complete(repository: str, package_version: str, manifest: dict[str, 
             return False
         raise ScriptError(f"cannot read the GitHub Release {tag}: {detail[-500:]}")
     release = json.loads(proc.stdout)
-    return not release["draft"] and set(release["assets"]) == wanted
+    title = github_release.release_title(str(manifest.get("caddy_version", "")))
+    return not release["draft"] and release["name"] == title and set(release["assets"]) == wanted
 
 
 def load_state(path: Path | None) -> dict[str, Any] | None:

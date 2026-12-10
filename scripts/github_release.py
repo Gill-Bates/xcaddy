@@ -61,6 +61,10 @@ def tag_of(package_version: str) -> str:
     return f"v{package_version}"
 
 
+def release_title(caddy_version: str) -> str:
+    return f"xcaddy v{caddy_version}"
+
+
 def expected_debs(manifest: dict[str, Any], package_version: str) -> dict[str, str]:
     """Map the deb names of both architectures to their signed sha256."""
     if not PACKAGE_VERSION_RE.fullmatch(package_version):
@@ -87,8 +91,8 @@ def expected_assets(debs: dict[str, str], checksums_sha: str) -> dict[str, str]:
     return {**{asset_name(n): d for n, d in debs.items()}, CHECKSUMS: checksums_sha}
 
 
-def plan_release(existing: dict[str, Any] | None, expected: dict[str, str]) -> str:
-    """Decide create, complete (draft) or noop; a published release that differs is an error."""
+def plan_release(existing: dict[str, Any] | None, expected: dict[str, str], title: str) -> str:
+    """Decide create, complete (draft), retitle or noop; differing published assets are an error."""
     if existing is None:
         return "create"
     have: dict[str, str | None] = existing["assets"]
@@ -104,7 +108,7 @@ def plan_release(existing: dict[str, Any] | None, expected: dict[str, str]) -> s
             f"published release does not match the signed packages: {', '.join(problems)}; "
             "nothing was changed, resolve it manually"
         )
-    return "noop"
+    return "noop" if existing.get("name") == title else "retitle"
 
 
 def is_newest(package_version: str, others: list[str]) -> bool:
@@ -249,7 +253,7 @@ def _asset_sha256(repository: str, asset: dict[str, Any]) -> str | None:
     return hashlib.sha256(proc.stdout).hexdigest()
 
 
-RELEASE_JQ = "{id, tag_name, draft, assets: [.assets[] | {id, name, digest}]}"
+RELEASE_JQ = "{id, tag_name, name, draft, assets: [.assets[] | {id, name, digest}]}"
 UPLOAD_URL = (
     "https://uploads.github.com/repos/{repository}/releases/{release_id}/assets?name={name}"
 )
@@ -290,6 +294,7 @@ def _state(repository: str, release: dict[str, Any] | None) -> dict[str, Any] | 
         return None
     return {
         "id": release["id"],
+        "name": release.get("name"),
         "draft": release["draft"],
         "assets": {a["name"]: _asset_sha256(repository, a) for a in release["assets"]},
         "raw": release["assets"],
@@ -333,14 +338,19 @@ def publish_release(
     assets_dir: Path,
     notes: Path,
     target: str,
+    title: str,
 ) -> str:
     """Draft first, upload what is missing, verify, then publish; a complete one is untouched."""
     tag = tag_of(package_version)
     state = _state(repository, find_release(list_releases(repository), tag))
-    action = plan_release(state, expected)
+    action = plan_release(state, expected, title)
     if action == "noop":
         return "unchanged"
-    title = f"xcaddy {package_version}"
+    if action == "retitle":
+        assert state is not None
+        # Only the name: a heal-only run has no scan reports, so new notes would lose the counts.
+        _api(repository, "PATCH", f"releases/{state['id']}", "-f", f"name={title}")
+        return "retitled"
     if action == "create":
         created = json.loads(
             _api(repository, "POST", "releases", "-f", f"tag_name={tag}",
@@ -462,7 +472,13 @@ def main() -> int:
     if not COMMIT_RE.fullmatch(target):
         raise ScriptError("no commit to tag: neither the manifest nor GITHUB_SHA names one")
     outcome = publish_release(
-        ns.repository, ns.package_version, expected, ns.assets_dir, ns.notes, target
+        ns.repository,
+        ns.package_version,
+        expected,
+        ns.assets_dir,
+        ns.notes,
+        target,
+        release_title(manifest["caddy_version"]),
     )
     set_output("outcome", outcome)
     write_summary(f"### GitHub Release {tag_of(ns.package_version)}: {outcome}")
