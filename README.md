@@ -47,8 +47,8 @@ Upgrade with `sudo apt update && sudo apt upgrade`. The package replaces the off
 - `02-check-updates.yml` runs daily at 04:23 UTC and dispatches `03-build.yml` only when the latest stable Caddy release,
   the build inputs or an unconfirmed publication call for a build.
 - `03-build.yml` builds, tests, scans and signs the packages, publishes them as an APT repository on GitHub Pages and
-  verifies the public PUBLISHED status. It runs on that dispatch, on pushes to `main` that touch
-  `config/`, `scripts/`, `packaging/`, `apt/` or the workflow, and manually. It publishes from `main` only.
+  verifies the public PUBLISHED status. It starts only by `workflow_dispatch`, from the daily check or manually, so build-input
+  changes (`config/`, `scripts/`, `packaging/`, `apt/`) are picked up by the next daily check or a manual run. It publishes from `main` only.
 - Idempotent: every run first compares the published state with the latest Caddy release and the build inputs. An unchanged
   run builds, uploads and releases nothing, and runs are serialized, so a queued run decides on what the previous one published.
 - Exception: `workflow_dispatch` with `force_build` deliberately publishes the next revision.

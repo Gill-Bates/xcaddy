@@ -1,6 +1,6 @@
-# .github/workflows/03-build.yml: build, sign and publish APT packages; started by 02-check-updates.yml.
-name: build
-run-name: build xcaddy (${{ github.event_name }})
+# .github/workflows/03-build.yml: build, sign and publish APT packages; starts only via workflow_dispatch (02-check-updates.yml or manual).
+name: 03 · Build and publish APT packages
+run-name: 03 · Build and publish APT packages (${{ github.event_name }})
 
 on:
   workflow_dispatch:
@@ -9,14 +9,6 @@ on:
         description: Rebuild even if neither Caddy nor the build inputs changed
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths:
-      - config/**
-      - scripts/**
-      - packaging/**
-      - apt/**
-      - .github/workflows/03-build.yml
 
 permissions: {}
 
@@ -58,7 +50,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/restore-state
+      - uses: ./.github/actions/restore-state # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}
           install-reprepro: "false"
@@ -110,7 +102,7 @@ jobs:
     if: needs.check-version.outputs.should_build == 'true'
     permissions:
       contents: read
-    uses: ./.github/workflows/01-ci.yml
+    uses: ./.github/workflows/01-ci.yml # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
     with:
       skip-probe-build: true
 
@@ -348,7 +340,7 @@ jobs:
         with:
           name: release-bundle
           path: bundle
-      - uses: ./.github/actions/restore-state
+      - uses: ./.github/actions/restore-state # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}
       - name: Recheck the state under the release lock
@@ -395,7 +387,7 @@ jobs:
           python3 scripts/publish.py cleanup
       - id: release
         run: python3 scripts/publish.py release-id --repo-dir repo-state
-      - uses: ./.github/actions/persist-state
+      - uses: ./.github/actions/persist-state # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}
           message: Publish xcaddy ${{ needs.check-version.outputs.package_version }}
@@ -422,7 +414,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/restore-state
+      - uses: ./.github/actions/restore-state # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}
       - name: Run that built the staged packages
@@ -519,7 +511,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/restore-state
+      - uses: ./.github/actions/restore-state # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}
       - name: Import the signing key (temporary keyring)
@@ -548,7 +540,7 @@ jobs:
         with:
           name: pages-confirm
           path: site
-      - uses: ./.github/actions/persist-state
+      - uses: ./.github/actions/persist-state # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}
           message: Mark ${{ needs.check-version.outputs.package_version }} as PUBLISHED
@@ -646,6 +638,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/report-failure
+      - uses: ./.github/actions/report-failure # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}

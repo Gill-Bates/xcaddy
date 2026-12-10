@@ -1,6 +1,6 @@
 # .github/workflows/02-check-updates.yml: daily check that dispatches 03-build.yml.
-name: check-updates
-run-name: check for a new Caddy release (${{ github.event_name }})
+name: 02 · Check for Caddy updates
+run-name: 02 · Check for Caddy updates (${{ github.event_name }})
 
 on:
   schedule:
@@ -100,6 +100,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/report-failure
+      - uses: ./.github/actions/report-failure # zizmor: ignore[self-repository] actionlint lacks $/ support (rhysd/actionlint#711)
         with:
           token: ${{ github.token }}

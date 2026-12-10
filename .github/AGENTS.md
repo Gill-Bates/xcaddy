@@ -20,4 +20,6 @@ CI/CD for `xcaddy`: `workflows/01-ci.yml` (PR gate, no secrets), `02-check-updat
 - Publish exclusively through APT on GitHub Pages; keep `release-bundle` for APT recovery. The summary requires the verified public PUBLISHED status.
 - A non-force dispatch can replace a still-waiting `force_build` run (one pending run per concurrency group); dispatch it again.
 - `notify-failure` jobs open or update one issue per failing workflow (`issues: write` only there).
-- zizmor reports `unpinned-tools` for the `setup-trivy` steps because the version comes from `scripts/toolchain.py`; no zizmor gate exists until the user agrees to that exception.
+- zizmor is a blocking gate in `01-ci.yml`. The user agreed to inline `# zizmor: ignore[unpinned-tools]` on the three `setup-trivy` steps, whose version is pinned in `scripts/toolchain.py` (a test asserts it); no other zizmor exception.
+- `03-build.yml` has no `push` trigger; it starts only by `workflow_dispatch`. A test pins the trigger set.
+- Ten `# zizmor: ignore[self-repository]` comments sit on the `uses: ./...` lines because the pinned actionlint rejects `$/` (rhysd/actionlint#711, #780). Remove them once the pinned actionlint supports `$/`, then switch the lines to the `$/` syntax.

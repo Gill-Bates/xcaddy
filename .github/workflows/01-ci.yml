@@ -1,6 +1,6 @@
 # .github/workflows/01-ci.yml: PR gate, also called by 03-build.yml before a build.
-name: ci
-run-name: ci (${{ github.event_name }})
+name: 01 · Tests and quality checks
+run-name: 01 · Tests and quality checks (${{ github.event_name }})
 
 on:
   pull_request:

@@ -16,11 +16,27 @@ import pytest
 import yaml
 
 import publish
-from common import ScriptError
+from common import ScriptError, sha256_file
 from package import build_package
 
 NEEDS_TOOLS = shutil.which("reprepro") is None or shutil.which("gpg") is None
 ARCHS = ("amd64", "arm64")
+
+
+def package_with_manifest(version, arch, binary, out):
+    """Build a package whose manifest really describes the binary, as the build does."""
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = out / f"manifest-{arch}.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "caddy_version": version.split("+", 1)[0],
+                "architecture": arch,
+                "binary_sha256": sha256_file(binary),
+            }
+        )
+    )
+    return build_package(version, arch, binary, manifest, out)
 
 
 @pytest.fixture
@@ -30,15 +46,13 @@ def env(tmp_path, monkeypatch, fake_elf):
     home = tmp_path / "gnupg"
     monkeypatch.setenv("GNUPGHOME", str(home))
     fpr = publish.make_throwaway_key(home)
-    manifest = tmp_path / "m.json"
-    manifest.write_text("{}")
     repo = tmp_path / "repo"
     repo.mkdir()
     publish.init_repo(repo, fpr)
 
     def debs(version):
         return [
-            build_package(version, a, fake_elf(a, f"caddy-{a}"), manifest, tmp_path / version)
+            package_with_manifest(version, a, fake_elf(a, f"caddy-{a}"), tmp_path / version)
             for a in ARCHS
         ]
 
@@ -401,14 +415,12 @@ def test_retained_packages_are_dropped_with_their_indexes_after_the_grace_period
 
 
 def test_same_version_with_different_package_bytes_is_refused(env, fake_elf):
-    from package import build_package
-
     repo, fpr, debs, tmp = env
     publish_version(repo, fpr, debs, "2.11.9+xcaddy.1", 1)
     other = fake_elf("amd64", "other")
     other.write_bytes(other.read_bytes() + b"changed")
     changed = [
-        build_package("2.11.9+xcaddy.1", "amd64", other, tmp / "m.json", tmp / "changed"),
+        package_with_manifest("2.11.9+xcaddy.1", "amd64", other, tmp / "changed"),
         debs("2.11.9+xcaddy.1")[1],
     ]
     with pytest.raises(ScriptError, match="different package bytes"):
@@ -819,32 +831,9 @@ def test_check_updates_can_only_dispatch_the_build():
     assert dispatchers == {"trigger-build": {"actions": "write"}}
 
 
-def test_triggers_that_start_a_release_run_only_on_the_default_branch():
+def test_the_release_workflow_starts_only_by_dispatch():
     triggers = _load_workflow("03-build.yml")[True]  # YAML 1.1 reads the key `on` as True
-    assert set(triggers) == {"workflow_dispatch", "push"}
-    assert triggers["push"]["branches"] == ["main"]
-    assert "tags" not in triggers["push"]
-
-
-@pytest.mark.parametrize(
-    "mutation",
-    [
-        lambda on: on.update({"pull_request": {}}),
-        lambda on: on.update({"workflow_run": {"workflows": ["ci"]}}),
-        lambda on: on["push"].update({"branches": ["main", "feature/dev"]}),
-        lambda on: on["push"].pop("branches"),
-        lambda on: on["push"].update({"tags": ["v*"]}),
-    ],
-)
-def test_the_trigger_check_detects_a_run_that_can_start_elsewhere(mutation):
-    triggers = copy.deepcopy(_load_workflow("03-build.yml")[True])
-    mutation(triggers)
-    safe = (
-        set(triggers) == {"workflow_dispatch", "push"}
-        and triggers["push"].get("branches") == ["main"]
-        and "tags" not in triggers["push"]
-    )
-    assert not safe
+    assert set(triggers) == {"workflow_dispatch"}
 
 
 def test_verify_state_binds_the_state_to_the_expected_release(env):
