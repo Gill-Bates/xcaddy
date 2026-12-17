@@ -30,7 +30,7 @@ defaults:
 
 jobs:
   check-version:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -153,7 +153,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-26.04
+            runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
@@ -191,7 +191,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-26.04
+            runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
@@ -237,7 +237,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-26.04
+            runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
@@ -286,7 +286,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-26.04
+            runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
@@ -328,7 +328,7 @@ jobs:
 
   prepare-apt-repository:
     needs: [check-version, package, install-test, trivy-scan]
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -363,7 +363,7 @@ jobs:
   sign-and-publish:
     needs: [check-version, prepare-apt-repository]
     if: needs.check-version.outputs.publish == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: apt-publish
     outputs:
@@ -441,7 +441,7 @@ jobs:
   recover-stage:
     needs: check-version
     if: needs.check-version.outputs.publish == 'true' && needs.check-version.outputs.recover == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -491,7 +491,7 @@ jobs:
   deploy-pages:
     needs: [sign-and-publish, recover-stage]
     if: always() && (needs.sign-and-publish.result == 'success' || needs.recover-stage.result == 'success')
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
       name: github-pages
@@ -509,7 +509,7 @@ jobs:
   verify-publication:
     needs: [check-version, sign-and-publish, recover-stage, deploy-pages]
     if: ${{ !cancelled() && needs.deploy-pages.result == 'success' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -541,7 +541,7 @@ jobs:
   confirm-published:
     needs: [check-version, sign-and-publish, recover-stage, verify-publication]
     if: ${{ !cancelled() && needs.verify-publication.result == 'success' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: apt-publish
     permissions:
@@ -590,7 +590,7 @@ jobs:
   deploy-status:
     needs: confirm-published
     if: ${{ !cancelled() && needs.confirm-published.result == 'success' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
       name: github-pages
@@ -609,7 +609,7 @@ jobs:
   verify-status:
     needs: [check-version, sign-and-publish, recover-stage, deploy-status]
     if: ${{ !cancelled() && (needs.deploy-status.result == 'success' || needs.check-version.outputs.heal_release == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -641,7 +641,7 @@ jobs:
   github-release:
     needs: [check-version, sign-and-publish, recover-stage, trivy-scan, verify-status]
     if: ${{ !cancelled() && needs.verify-status.result == 'success' && needs.check-version.outputs.publish == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
@@ -696,7 +696,7 @@ jobs:
   summary:
     needs: [check-version, ci-gate, build, package, install-test, trivy-scan, sign-and-publish, deploy-pages, verify-publication, confirm-published, deploy-status, verify-status, github-release]
     if: always()
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:

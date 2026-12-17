@@ -20,7 +20,7 @@ defaults:
 
 jobs:
   check-version:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -76,7 +76,7 @@ jobs:
   trigger-build:
     needs: check-version
     if: needs.check-version.outputs.build_needed == 'true'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
