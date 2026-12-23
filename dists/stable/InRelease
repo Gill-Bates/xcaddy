@@ -5,36 +5,36 @@ Origin: xcaddy
 Label: xcaddy
 Suite: stable
 Codename: stable
-Date: Thu, 10 Dec 2026 13:05:15 UTC
+Date: Wed, 23 Dec 2026 11:47:32 UTC
 Architectures: amd64 arm64
 Components: main
 Description: Custom Caddy builds (xcaddy)
 MD5Sum:
- cc9dc7cb0eea03eb1d48a4d4ed5f4ef6 1574 main/binary-amd64/Packages
- 8e3e8f34233016974a2c9b703aeb21c9 748 main/binary-amd64/Packages.gz
+ cea89012edb25fe34ecb71b84e729487 787 main/binary-amd64/Packages
+ e73e6fc939c5dbdfebfe2f81e3b5ee44 520 main/binary-amd64/Packages.gz
  75bb08e2d0e5742b9fbb73e7b30185d7 129 main/binary-amd64/Release
- 7e7340899435984be28d70d92b0695c7 1574 main/binary-arm64/Packages
- 55d745087debc227d94b6c05afd285b9 747 main/binary-arm64/Packages.gz
+ 5d35afed3d5f160435f5ad6cb5466be4 787 main/binary-arm64/Packages
+ a0ee5d1f3ce54102286a06ecd7f3d32e 520 main/binary-arm64/Packages.gz
  00913f1fffaaf61362243fec9470f9ea 129 main/binary-arm64/Release
 SHA1:
- bfc54872c08eff2ab07f993ba8b55812e220e14c 1574 main/binary-amd64/Packages
- 31e2a7080e8ab1668203033b14b817b366e986e8 748 main/binary-amd64/Packages.gz
+ 1da0a4fea754b4cd123ab16ac3f221b333446097 787 main/binary-amd64/Packages
+ b106d078c167a879d847b606b88ab096a5742991 520 main/binary-amd64/Packages.gz
  85f61ad09485cfaa19b8971a1e4d61cbde1dbf14 129 main/binary-amd64/Release
- 63a93dc481b95a9d3013476ca4c6bfc66497f0fd 1574 main/binary-arm64/Packages
- 27d16cefe7b1d2f66d47fdc51f4f9bf5250a4bed 747 main/binary-arm64/Packages.gz
+ a2667be1fca378ff4b8f559b8378f0339d006059 787 main/binary-arm64/Packages
+ 8493c20fec150b650e255bd115bdac9a8a76169f 520 main/binary-arm64/Packages.gz
  3b08c93782a9cf7fedb4d891a9a9ff6000c25045 129 main/binary-arm64/Release
 Acquire-By-Hash: yes
 SHA256:
- e0c3861c6502ceca89401ef0436e97a4eb6eac454e64eaa686b237d8f67dbe9e 1574 main/binary-amd64/Packages
- a69a89904a39090a20afbd0208f5732d3a49f24e2a76fe213157ff950a6044d4 748 main/binary-amd64/Packages.gz
+ 399314bcb071e59345fbb567084a9965d2cecf03d74e27416912199309b1ad35 787 main/binary-amd64/Packages
+ 397e7bc963e77222a3f4345bd090aff98471c060f83cb35b1682c9ba4c50fa99 520 main/binary-amd64/Packages.gz
  f80f6facd4e2e5171359a3fc0267c1e2cec60948dc049e04b1b1d3e3e0e4f4de 129 main/binary-amd64/Release
- 3bd5d61172faebf7edc9b977eae1431d5669df4b2e8db07f8b37b3af2813a93b 1574 main/binary-arm64/Packages
- 337ab4f93aa50e161319c500db2170927511f3f9fc90c0c5120fd32411a7c05a 747 main/binary-arm64/Packages.gz
+ 08c97d11630e8b285dc196ad12f29de06dacaad8459e53a48a6f700f86e62957 787 main/binary-arm64/Packages
+ 53de5e08b81739521da9e286d69742d12d2938e2b42a898a6cee2e9dd0b01a51 520 main/binary-arm64/Packages.gz
  dd90b89f8ec807926a27d3355be92d28e3031883e79744db33569e77a1c7d14a 129 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQSAJYxWeJRvtdRpROJAazu4Si+OqwUCaxqjjAAKCRBAazu4Si+O
-q2c5AP44LL3gNWhrHDnKT5H6gQhjPUlnAmnH9OgAEpmfVlBnmgD9GtP0o1W/UctE
-f7I90PEx2WRkVH/EFjBbgpOuTSyzbAE=
-=hr9E
+iHUEARYKAB0WIQSAJYxWeJRvtdRpROJAazu4Si+OqwUCayu01QAKCRBAazu4Si+O
+q8DHAP998bzq9Nfw9pdtpVAIcy8AiNhAX4CULvT5iYP+q1/EUgD/cEWk6XZtVZMi
+23mzppxicO5Pkp/PTDEhw3z823TbZw4=
+=4VjO
 -----END PGP SIGNATURE-----

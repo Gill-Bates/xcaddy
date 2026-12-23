@@ -1,0 +1,21 @@
+Package: xcaddy
+Version: 2.11.9+xcaddy.6
+Architecture: amd64
+Maintainer: xcaddy maintainers <noreply@users.noreply.github.com>
+Installed-Size: 53747
+Depends: adduser, ca-certificates, init-system-helpers
+Provides: caddy
+Conflicts: caddy
+Replaces: caddy
+Homepage: https://github.com/Gill-Bates/xcaddy
+Priority: optional
+Section: httpd
+Filename: pool/main/x/xcaddy/xcaddy_2.11.9+xcaddy.6_amd64.deb
+Size: 14091160
+SHA256: f3c3a38954725eab13d026d12d5a6296a3a70c621ec6a0642a0f9cbe0a357ff9
+SHA1: be5887935e9d03a027624f74ae4ab75278f69f74
+MD5sum: a3dd73ecc807311b86d899b5c40c0ee0
+Description: Caddy web server with additional modules (custom build)
+ Module-extended Caddy web server built with xcaddy. It replaces the
+ official caddy package while retaining its binary, service and data paths.
+
