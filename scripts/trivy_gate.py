@@ -10,22 +10,18 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
 import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import publish
 from common import (
-    PUBLIC_URL,
     ScriptError,
     repo_root,
     require_tools,
     run,
     run_main,
-    sha256_file,
     write_summary,
 )
 
@@ -168,24 +164,6 @@ def write_secret_canary(directory: Path) -> None:
     )
 
 
-def fetch_published(url: str, arch: str, dest: Path, fingerprint: str) -> Path:
-    """Download the published package for arch; manifest signature and package bytes are checked."""
-    with tempfile.TemporaryDirectory(prefix="published-state-") as state:
-        if not publish.fetch_public_state(url, Path(state), fingerprint):
-            raise ScriptError("no release is published yet; nothing to scan")
-        manifest = json.loads((Path(state) / "release-manifest.json").read_text(encoding="utf-8"))
-    names = [n for n in manifest.get("packages", {}) if n.endswith(f"_{arch}.deb")]
-    if len(names) != 1:
-        raise ScriptError(f"manifest lists {len(names)} packages for {arch}")
-    if not re.fullmatch(r"[A-Za-z0-9._+~-]+\.deb", names[0]):
-        raise ScriptError(f"unsafe package name in the release manifest: {names[0]!r}")
-    deb = dest / names[0]
-    publish._download(f"{url.rstrip('/')}/pool/main/x/xcaddy/{names[0]}", deb)
-    if sha256_file(deb) != manifest["packages"][names[0]]:
-        raise ScriptError(f"{names[0]} does not match the SHA-256 in the release manifest")
-    return deb
-
-
 def trivy_scan(kind: str, target: Path, report: Path) -> None:
     """Scan with all severities recorded; the gate decision is made by evaluate()."""
     require_tools("trivy")
@@ -218,11 +196,6 @@ def main() -> int:
     deb = sub.add_parser("scan-deb", help="unpack a package and scan binary and files")
     deb.add_argument("deb", type=Path)
     deb.add_argument("--report", required=True, type=Path)
-    pub = sub.add_parser("scan-published", help="verify and scan the public package bytes")
-    pub.add_argument("--url", default=PUBLIC_URL)
-    pub.add_argument("--fingerprint", required=True, help="pinned signer (APT_GPG_KEY_ID)")
-    pub.add_argument("--arch", required=True, choices=["amd64", "arm64"])
-    pub.add_argument("--report", required=True, type=Path)
     cfg = sub.add_parser("scan-config", help="scan the build configuration of this repository")
     cfg.add_argument("--report", required=True, type=Path)
     ev = sub.add_parser("evaluate")
@@ -235,13 +208,6 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="trivy-rootfs-") as tmp:
             run(["dpkg-deb", "--extract", ns.deb, tmp])
             trivy_scan("rootfs", Path(tmp), ns.report)
-        require_go_modules(ns.report)
-    elif ns.command == "scan-published":
-        with tempfile.TemporaryDirectory(prefix="published-") as tmp:
-            deb = fetch_published(ns.url, ns.arch, Path(tmp), ns.fingerprint)
-            with tempfile.TemporaryDirectory(prefix="trivy-rootfs-") as root:
-                run(["dpkg-deb", "--extract", deb, root])
-                trivy_scan("rootfs", Path(root), ns.report)
         require_go_modules(ns.report)
     elif ns.command == "scan-config":
         root = repo_root()

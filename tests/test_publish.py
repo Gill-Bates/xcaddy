@@ -466,12 +466,9 @@ def test_verification_without_a_pinned_fingerprint_is_refused(served, monkeypatc
 def test_workflows_pin_the_signer_for_every_verification():
     from common import repo_root
 
-    for name in ("03-build.yml", "04-security.yml"):
-        text = (repo_root() / ".github/workflows" / name).read_text(encoding="utf-8")
-        for call in re.findall(
-            r"(?:verify-site|verify-url|fetch-public|scan-published)\b[^\n]*", text
-        ):
-            assert "--fingerprint" in call, call
+    text = (repo_root() / ".github/workflows/03-build.yml").read_text(encoding="utf-8")
+    for call in re.findall(r"(?:verify-site|verify-url|fetch-public)\b[^\n]*", text):
+        assert "--fingerprint" in call, call
 
 
 def test_each_architecture_ships_its_own_checksum_file():
@@ -484,28 +481,6 @@ def test_each_architecture_ships_its_own_checksum_file():
     checked = re.findall(r"sha256sum -c \"?(\S+?)\"?\)", text)
     assert checked
     assert all("arch" in name for name in checked), checked
-
-
-def test_published_package_scan_verifies_the_signed_manifest(served, monkeypatch, tmp_path):
-    import trivy_gate
-
-    site, _, fpr, _ = served
-    monkeypatch.setattr(
-        publish, "_download_once", lambda url, dest: dest.write_bytes(_site_file(site, url))
-    )
-    deb = trivy_gate.fetch_published("https://example.invalid", "amd64", tmp_path, fpr)
-    assert deb.name.endswith("_amd64.deb")
-    manifest = site / "release-manifest.json"
-    manifest.write_text(manifest.read_text().replace("amd64.deb", "amd64.dev"))
-    with pytest.raises(ScriptError):
-        trivy_gate.fetch_published("https://example.invalid", "amd64", tmp_path, fpr)
-    manifest.write_text(manifest.read_text().replace("amd64.dev", "amd64.deb"))
-    with pytest.raises(ScriptError, match="expected|unexpected|signed"):
-        trivy_gate.fetch_published("https://example.invalid", "amd64", tmp_path, "A" * 40)
-
-
-def _site_file(site, url):
-    return (site / url.removeprefix("https://example.invalid/")).read_bytes()
 
 
 DEFAULT_BRANCH_GATE = (
@@ -803,9 +778,8 @@ def test_readme_module_table_matches_the_modules_the_build_uses():
     assert all(row["purpose"] for row in rows), "every module needs a '# purpose' in modules.txt"
 
 
-@pytest.mark.parametrize("name", ["01-ci.yml", "04-security.yml"])
-def test_the_other_workflows_never_publish(name):
-    assert [j for j, job in _load_workflow(name)["jobs"].items() if _publishes(job)] == []
+def test_the_ci_workflow_never_publishes():
+    assert [j for j, job in _load_workflow("01-ci.yml")["jobs"].items() if _publishes(job)] == []
 
 
 def test_check_updates_can_only_dispatch_the_build():
@@ -931,19 +905,6 @@ def test_ancestry_refuses_a_state_from_a_newer_or_foreign_commit(commits, tmp_pa
         publish.check_ancestry(_state_from(tmp_path, second), first)
     with pytest.raises(ScriptError, match="not a full commit id"):
         publish.check_ancestry(_state_from(tmp_path, "abc"), second)
-
-
-def test_a_manifest_with_an_unsafe_package_name_is_not_downloaded(monkeypatch, tmp_path):
-    import trivy_gate
-
-    def fetch(url, out, fingerprint):
-        manifest = {"packages": {"../evil_amd64.deb": "0" * 64}}
-        (out / "release-manifest.json").write_text(json.dumps(manifest))
-        return True
-
-    monkeypatch.setattr(publish, "fetch_public_state", fetch)
-    with pytest.raises(ScriptError, match="unsafe package name"):
-        trivy_gate.fetch_published("https://example.invalid", "amd64", tmp_path, "A" * 40)
 
 
 def test_signing_secrets_are_not_inherited_by_child_processes(monkeypatch):

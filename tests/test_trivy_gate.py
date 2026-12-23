@@ -169,12 +169,3 @@ def test_source_scan_covers_tracked_sources_and_refuses_missing_inputs(tmp_path)
     subprocess.run(["git", "rm", "-q", "-f", "apt/f"], cwd=root, check=True)
     with pytest.raises(ScriptError, match="apt"):
         copy_scan_inputs(root, tmp_path / "dest2")
-
-
-def test_trivy_version_is_a_concrete_pin():
-    # The zizmor unpinned-tools exception on the setup-trivy steps relies on this.
-    import re
-
-    import toolchain
-
-    assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", toolchain.TRIVY_VERSION)

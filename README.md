@@ -52,7 +52,7 @@ Upgrade with `sudo apt update && sudo apt upgrade`. The package replaces the off
 - Idempotent: every run first compares the published state with the latest Caddy release and the build inputs. An unchanged
   run builds, uploads and releases nothing, and runs are serialized, so a queued run decides on what the previous one published.
 - A manual run is a test run by default (`override_release` off): it builds, tests and scans everything but publishes nothing. Publishing needs `override_release` (the daily check sets it); `force_build` together with it deliberately publishes the next revision.
-- `01-ci.yml` checks pushes to `main` and pull requests that change code (not Markdown, text, `.gitignore`, `LICENSE` or images; `config/modules.txt` counts as code); `04-security.yml` rescans the published packages weekly.
+- `01-ci.yml` checks pushes to `main` and pull requests that change code (not Markdown, text, `.gitignore`, `LICENSE` or images; `config/modules.txt` counts as code).
 
 Pipeline details and conventions: [.github/AGENTS.md](.github/AGENTS.md).
 
@@ -77,7 +77,7 @@ rm -rf "$GNUPGHOME"
 ```
 
 Set the fingerprint as `APT_GPG_KEY_ID` **before the first release** (bootstrap: it is read from your own local key,
-never from the published `gpg.key`); every workflow, including the weekly rescan, fails without it and trusts only
+never from the published `gpg.key`); every workflow fails without it and trusts only
 manifests and indexes signed by exactly that key.
 
 <br>
