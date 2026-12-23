@@ -44,8 +44,9 @@ from common import (
 CODENAME = "stable"
 PACKAGE = "xcaddy"
 PAGES_URL = PUBLIC_URL
-# caddy-custom is a legacy package the live index still serves; dropping it is undecided.
-ALLOWED_PACKAGES = (PACKAGE, "caddy-custom")
+# Dropped from the index on publish; stays allowed while retained by-hash indexes still name it.
+LEGACY_PACKAGE = "caddy-custom"
+ALLOWED_PACKAGES = (PACKAGE, LEGACY_PACKAGE)
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
@@ -224,6 +225,9 @@ def add_packages(repo: Path, debs: list[Path], archs: tuple[str, ...] = ARCHS) -
     elif existing and not dpkg_compare(version, "gt", existing[-1]):
         raise ScriptError(f"{version} is not newer than published {existing[-1]}; refusing")
     retain_packages(repo)
+    if (repo / "db").exists():
+        # A no-op once removed; only here, because finalize must follow to re-sign the metadata.
+        reprepro(repo, "remove", CODENAME, LEGACY_PACKAGE)
     for deb in by_arch.values():
         reprepro(repo, "includedeb", CODENAME, deb)
     return True
@@ -284,7 +288,7 @@ def _verify_published_identity(repo: Path, version: str, by_arch: dict[str, Path
 
 def retain_packages(repo: Path) -> None:
     """Copy published .deb files aside; reprepro drops them, but cached old indexes name them."""
-    for deb in (repo / "pool").glob(f"**/{PACKAGE}_*.deb"):
+    for deb in (d for name in ALLOWED_PACKAGES for d in (repo / "pool").glob(f"**/{name}_*.deb")):
         target = repo / RETAINED_DIR / deb.relative_to(repo)
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)

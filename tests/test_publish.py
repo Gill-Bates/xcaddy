@@ -132,6 +132,38 @@ def test_upgrade_replaces_old_version_and_files(env):
     assert not list(repo.glob("pool/**/*2.11.9*"))
 
 
+def test_publishing_drops_the_legacy_package_and_keeps_old_indexes_servable(env):
+    repo, fpr, debs, tmp = env
+    publish_version(repo, fpr, debs, "2.11.9+xcaddy.1", 1)
+    for arch in ARCHS:
+        root = tmp / f"legacy-{arch}"
+        (root / "DEBIAN").mkdir(parents=True)
+        (root / "DEBIAN/control").write_text(
+            f"Package: {publish.LEGACY_PACKAGE}\nVersion: 1.0\nArchitecture: {arch}\n"
+            "Maintainer: test <test@example.invalid>\nSection: web\nPriority: optional\n"
+            "Description: legacy\n",
+            encoding="utf-8",
+        )
+        deb = tmp / f"{publish.LEGACY_PACKAGE}_1.0_{arch}.deb"
+        run(["dpkg-deb", "--root-owner-group", "--build", root, deb])
+        publish.reprepro(repo, "includedeb", publish.CODENAME, deb)
+    publish.add_by_hash(repo, fpr)
+    publish.verify_repo(repo, fpr)
+    for version, revision in (("2.11.9+xcaddy.2", 2), ("2.11.9+xcaddy.3", 3)):
+        publish_version(repo, fpr, debs, version, revision)
+        publish.verify_repo(repo, fpr)
+        for index in repo.glob("dists/stable/main/binary-*/Packages"):
+            assert publish.LEGACY_PACKAGE not in index.read_text(encoding="utf-8")
+    assert not list(repo.glob(f"pool/**/{publish.LEGACY_PACKAGE}_*.deb"))
+    assert len(list(repo.glob(f"retained/pool/**/{publish.LEGACY_PACKAGE}_*.deb"))) == len(ARCHS)
+    publish.export_site(repo, tmp / "site")
+    publish.verify_site(tmp / "site", fingerprint=fpr)
+    later = time.time() + (publish.BY_HASH_GRACE_DAYS + 1) * 86400
+    publish.add_by_hash(repo, fpr, now=later)
+    publish.verify_repo(repo, fpr)
+    assert not list(repo.glob(f"retained/pool/**/{publish.LEGACY_PACKAGE}_*.deb"))
+
+
 def test_signer_must_match_the_pinned_fingerprint(env):
     repo, fpr, debs, tmp = env
     publish_version(repo, fpr, debs, "2.11.9+xcaddy.1", 1)
