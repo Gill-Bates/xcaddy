@@ -7,6 +7,8 @@ and the actionlint runner-label list.
 ## Rules
 - Every third-party action is pinned to a full commit SHA with a version comment; verify new SHAs with `gh api repos/<owner>/<repo>/commits/<sha>`.
 - Signing secrets and repository writes only in `sign-and-publish` and `confirm-published` (environment `apt-publish`, `main` only); the one other write scope is `contents: write` on `github-release` (default token, no environment, no extra secret); Pages deployment only in `deploy-pages` and `deploy-status` (environment `github-pages`). `recover-stage` alone holds `actions: read` to recover `release-bundle`; never `pull_request_target`.
+- The `apt-repo` branch and run artifacts are untrusted: `publish.py verify-repo` runs before the state is used, `gh attestation verify` before the key import.
+- `ALLOWED_PACKAGES` keeps the legacy `caddy-custom` index entry; whether to drop it is an open user decision.
 - No `continue-on-error`, no weakened gate to get green. Exceptions need the user's agreement. The versioned `.trivyignore` stays empty (a test asserts it) and is passed to every Trivy scan.
 - Agreed exception: unfixed vulnerabilities in the `.deb` scans do not block (`trivy_gate.py` evaluates `FixedVersion`; the full report and the gate summary list them). CRITICAL/HIGH with a fix, secrets and misconfigurations stay blocking.
 - Script logic is Python (standard library) in `scripts/`; Bash only in `packaging/` maintainer scripts and one-line workflow calls.

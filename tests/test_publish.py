@@ -18,7 +18,7 @@ import pytest
 import yaml
 
 import publish
-from common import ScriptError, sha256_file
+from common import ScriptError, run, sha256_file
 from package import build_package
 
 NEEDS_TOOLS = shutil.which("reprepro") is None or shutil.which("gpg") is None
@@ -915,6 +915,77 @@ def test_signing_secrets_are_not_inherited_by_child_processes(monkeypatch):
     assert "APT_GPG_PASSPHRASE" not in env
     assert "APT_GPG_PRIVATE_KEY" not in env
     assert env["GNUPGHOME"] == "/tmp/x"
+
+
+def test_run_filters_signing_secrets_from_every_child(monkeypatch):
+    monkeypatch.setenv("APT_GPG_PASSPHRASE", "secret")
+    printer = ["sh", "-c", 'printf %s "$APT_GPG_PASSPHRASE"']
+    assert run(printer).stdout == ""
+    assert run(printer, env={"APT_GPG_PASSPHRASE": "secret"}).stdout == ""
+
+
+def test_init_discards_any_configuration_from_the_state_branch(tmp_path):
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf/options").write_text("basedir /elsewhere\n", encoding="utf-8")
+    publish.init_repo(tmp_path, "0" * 40)
+    assert [p.name for p in (tmp_path / "conf").iterdir()] == ["distributions"]
+
+
+@pytest.mark.parametrize("name", ["conf/options", "extra.sh", "pool/main/e/evil/evil_1_amd64.deb"])
+def test_unexpected_paths_in_the_state_are_refused(tmp_path, name):
+    (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / name).write_text("x", encoding="utf-8")
+    with pytest.raises(ScriptError, match="unexpected path"):
+        publish.check_layout(tmp_path)
+
+
+def test_symlinks_and_unsigned_content_in_the_state_are_refused(tmp_path):
+    (tmp_path / "db").mkdir()
+    with pytest.raises(ScriptError, match="no signed release manifest"):
+        publish.verify_repo(tmp_path, "0" * 40)
+    (tmp_path / "gpg.key").symlink_to("/etc/passwd")
+    with pytest.raises(ScriptError, match="symlink"):
+        publish.verify_repo(tmp_path, "0" * 40)
+
+
+def test_state_verification_rejects_foreign_packages_keys_and_databases(env, tmp_path, fake_elf):
+    repo, fpr, debs, tmp = env
+    publish_version(repo, fpr, debs, "2.11.9+xcaddy.1", 1)
+    publish.verify_repo(repo, fpr)
+
+    # A database changed behind the signed indexes, as a writer of the state branch could.
+    signed = tmp_path / "dists-backup"
+    shutil.copytree(repo / "dists", signed)
+    publish.reprepro(repo, "remove", "stable", "xcaddy")
+    shutil.rmtree(repo / "dists")
+    shutil.copytree(signed, repo / "dists")
+    with pytest.raises(ScriptError, match="does not match the signed"):
+        publish.add_packages(repo, debs("2.11.9+xcaddy.2"))
+
+    index = repo / "dists/stable/main/binary-amd64/Packages"
+    original = index.read_bytes()
+    index.write_text("Package: evil\n", encoding="utf-8")
+    with pytest.raises(ScriptError, match="signed Release"):
+        publish.verify_repo(repo, fpr)
+    index.write_bytes(original)
+
+    other = tmp_path / "other-home"
+    publish.make_throwaway_key(other)
+    extra = run(["gpg", "--batch", "--armor", "--export"], env={"GNUPGHOME": str(other)}).stdout
+    with (repo / "gpg.key").open("a", encoding="utf-8") as handle:
+        handle.write(extra)
+    with pytest.raises(ScriptError, match="exactly the pinned"):
+        publish.verify_state(repo, fpr)
+
+
+def test_only_attested_packages_reach_the_signing_key():
+    jobs = _load_workflow("03-build.yml")["jobs"]
+    steps = [str(s.get("run", "")) for s in jobs["sign-and-publish"]["steps"]]
+    attest = next(i for i, s in enumerate(steps) if "gh attestation verify" in s)
+    key = next(i for i, s in enumerate(steps) if "import-key" in s)
+    assert attest < key
+    assert "--signer-workflow" in steps[attest] and "--source-digest" in steps[attest]
+    assert "pattern" not in json.dumps(jobs["prepare-apt-repository"])
 
 
 def _step_text(job):

@@ -30,6 +30,7 @@ from common import (
     PACKAGE_VERSION_RE,
     PUBLIC_URL,
     ScriptError,
+    child_env,
     dpkg_compare,
     log,
     repo_root,
@@ -43,16 +44,13 @@ from common import (
 CODENAME = "stable"
 PACKAGE = "xcaddy"
 PAGES_URL = PUBLIC_URL
-
-
-SECRET_ENV = ("APT_GPG_PRIVATE_KEY", "APT_GPG_PASSPHRASE")
+# caddy-custom is a legacy package the live index still serves; dropping it is undecided.
+ALLOWED_PACKAGES = (PACKAGE, "caddy-custom")
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
     """Environment for child processes that never need the signing secrets (they use stdin)."""
-    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
-    env.update(extra)
-    return env
+    return {**child_env(), **extra}
 
 
 def _checked_gnupg_path() -> Path:
@@ -162,11 +160,18 @@ def reprepro(repo: Path, *args: str, check: bool = True):
 
 def init_repo(repo: Path, fingerprint: str) -> None:
     template = (repo_root() / "apt/conf/distributions").read_text(encoding="utf-8")
-    (repo / "conf").mkdir(parents=True, exist_ok=True)
-    (repo / "conf/distributions").write_text(
+    # The state branch is untrusted: reprepro must only ever read the configuration from main.
+    conf = repo / "conf"
+    if conf.is_symlink() or conf.is_file():
+        conf.unlink()
+    elif conf.is_dir():
+        shutil.rmtree(conf)
+    conf.mkdir(parents=True)
+    (conf / "distributions").write_text(
         template.replace("@SIGN_WITH@", fingerprint), encoding="utf-8"
     )
     # Packages are served only by GitHub Pages; hydrate() restores them before each export.
+    (repo / ".gitignore").unlink(missing_ok=True)
     (repo / ".gitignore").write_text("*.deb\n", encoding="utf-8")
 
 
@@ -207,6 +212,8 @@ def add_packages(repo: Path, debs: list[Path], archs: tuple[str, ...] = ARCHS) -
     version = versions.pop()
     if not PACKAGE_VERSION_RE.fullmatch(version):
         raise ScriptError(f"unexpected package version {version!r}")
+    if (repo / "db").exists():
+        _check_database(repo)
     existing = list_versions(repo) if (repo / "db").exists() else []
     if version in existing:
         missing = _verify_published_identity(repo, version, by_arch)
@@ -220,6 +227,29 @@ def add_packages(repo: Path, debs: list[Path], archs: tuple[str, ...] = ARCHS) -
     for deb in by_arch.values():
         reprepro(repo, "includedeb", CODENAME, deb)
     return True
+
+
+def _check_database(repo: Path) -> None:
+    """Refuse a reprepro database that does not reproduce the signed Packages indexes."""
+    template = (repo_root() / "apt/conf/distributions").read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="verify-db-") as tmp:
+        scratch = Path(tmp)
+        (scratch / "conf").mkdir()
+        (scratch / "conf/distributions").write_text(
+            "".join(ln for ln in template.splitlines(True) if not ln.startswith("SignWith:")),
+            encoding="utf-8",
+        )
+        shutil.copytree(repo / "db", scratch / "db")
+        reprepro(scratch, "export", CODENAME)
+        for arch in ARCHS:
+            rel = f"dists/{CODENAME}/main/binary-{arch}/Packages"
+            signed = repo / rel
+            if not signed.is_file() or _stanzas(signed) != _stanzas(scratch / rel):
+                raise ScriptError(f"the repository database does not match the signed {rel}")
+
+
+def _stanzas(path: Path) -> list[str]:
+    return sorted(s.strip() for s in path.read_text(encoding="utf-8").split("\n\n") if s.strip())
 
 
 def _published_packages(repo: Path, arch: str) -> dict[str, tuple[str, str]]:
@@ -498,6 +528,113 @@ def _require_signer(status: str, fingerprint: str, what: str) -> None:
         raise ScriptError(f"{what} is signed by an unexpected key")
 
 
+def _require_only_key(env: dict[str, str], fingerprint: str) -> None:
+    """A second key in gpg.key would be trusted by every client that installs the file."""
+    listing = run(["gpg", "--batch", "--with-colons", "--list-keys"], env=env).stdout.splitlines()
+    primaries = []
+    for index, line in enumerate(listing):
+        if line.startswith("pub:"):
+            fpr = next(ln for ln in listing[index:] if ln.startswith("fpr:"))
+            primaries.append(fpr.split(":")[9].upper())
+    if primaries != [fingerprint]:
+        raise ScriptError("gpg.key must hold exactly the pinned primary key")
+
+
+def _verify_release(dist: Path, env: dict[str, str], fingerprint: str) -> str:
+    """Check InRelease and Release.gpg against the pinned key; return the signed Release text."""
+    out = run(["gpg", "--batch", "--status-fd", "2", "--decrypt", dist / "InRelease"], env=env)
+    _require_signer(out.stderr, fingerprint, "InRelease")
+    release = (dist / "Release").read_text(encoding="utf-8")
+    if out.stdout != release:
+        raise ScriptError("InRelease and Release contain different metadata")
+    detached = run(
+        ["gpg", "--batch", "--status-fd", "1", "--verify", dist / "Release.gpg", dist / "Release"],
+        env=env,
+    )
+    _require_signer(detached.stdout, fingerprint, "Release.gpg")
+    return release
+
+
+STATE_PATH_RE = re.compile(
+    r"\.gitignore|gpg\.key|release-(manifest|status)\.json(\.asc)?|conf/distributions"
+    r"|db/(checksums\.db|contents\.cache\.db|packages\.db|references\.db|release\.caches\.db|version)"
+    r"|dists/stable/(InRelease|Release|Release\.gpg|by-hash-unreferenced\.json)"
+    r"|dists/stable/main/binary-(amd64|arm64)/(Packages(\.gz)?|Release|by-hash/SHA256/[0-9a-f]{64})"
+    rf"|(retained/)?pool/main/[a-z0-9]+/({'|'.join(ALLOWED_PACKAGES)})/"
+    rf"({'|'.join(ALLOWED_PACKAGES)})_[A-Za-z0-9.+~-]+_(amd64|arm64)\.deb"
+)
+
+
+def check_layout(repo: Path) -> None:
+    """Refuse symlinks, special files and paths the publisher never writes."""
+    for root, dirs, files in os.walk(repo):
+        if Path(root) == repo and ".git" in dirs and not (repo / ".git").is_symlink():
+            dirs.remove(".git")
+        for name in (*dirs, *files):
+            path = Path(root) / name
+            rel = path.relative_to(repo).as_posix()
+            if path.is_symlink():
+                raise ScriptError(f"symlink in the repository state: {rel!r}")
+            if name in files and not (path.is_file() and STATE_PATH_RE.fullmatch(rel)):
+                raise ScriptError(f"unexpected path in the repository state: {rel!r}")
+
+
+def _index_entries(data: bytes) -> list[tuple[str, str]]:
+    """(Filename, SHA256) of a Packages index limited to allowed packages below pool/."""
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    text = data.decode("utf-8", errors="replace")
+    for line in text.splitlines():
+        if line.lower().startswith("package:"):
+            name = line.split(":", 1)[1].strip()
+            if name not in ALLOWED_PACKAGES:
+                raise ScriptError(f"package {name!r} is not allowed in the repository index")
+    entries = _package_entries(text)
+    for filename, _digest in entries:
+        if not filename.startswith("pool/"):
+            raise ScriptError(f"index names a file outside pool/: {filename!r}")
+    return entries
+
+
+def verify_repo(repo: Path, fingerprint: str) -> None:
+    """Verify the untrusted state branch before anything in it is used or signed."""
+    check_layout(repo)
+    if not (repo / "release-manifest.json").is_file():
+        if any((repo / name).exists() for name in ("db", "dists", "pool", RETAINED_DIR)):
+            raise ScriptError("repository state has content but no signed release manifest")
+        log("info", "no staged release yet (first release)")
+        return
+    fingerprint = require_fingerprint(fingerprint)
+    verify_state(repo, fingerprint)
+    dist = repo / "dists" / CODENAME
+    with tempfile.TemporaryDirectory(prefix="verify-repo-") as tmp:
+        env = _clean_env(GNUPGHOME=tmp)
+        run(["gpg", "--batch", "--import", repo / "gpg.key"], env=env)
+        release = _verify_release(dist, env, fingerprint)
+    hashes = _release_hashes(release)
+    for arch in ARCHS:
+        if f"main/binary-{arch}/Packages" not in hashes:
+            raise ScriptError(f"the signed Release lists no Packages index for {arch}")
+    for name, digest in hashes.items():
+        file = dist / _safe_rel(name)
+        if not file.is_file() or sha256_file(file) != digest:
+            raise ScriptError(f"{name} is missing or does not match the signed Release file")
+    known: set[tuple[str, str]] = set()
+    for path in dist.glob("main/binary-*/Packages*"):
+        if path.relative_to(dist).as_posix() not in hashes:
+            raise ScriptError(f"{path.name} is not listed in the signed Release file")
+        known.update(_index_entries(path.read_bytes()))
+    for path in dist.glob("main/binary-*/by-hash/SHA256/*"):
+        if sha256_file(path) != path.name:
+            raise ScriptError(f"by-hash file {path.name} does not match its name")
+        known.update(_index_entries(path.read_bytes()))
+    for prefix in (repo, repo / RETAINED_DIR):
+        for deb in prefix.glob("pool/**/*.deb"):
+            rel = deb.relative_to(prefix).as_posix()
+            if (rel, sha256_file(deb)) not in known:
+                raise ScriptError(f"{rel} is not named by any Packages index")
+
+
 def verify_state(
     directory: Path, fingerprint: str, release_id: str = "", package_version: str = ""
 ) -> dict:
@@ -526,6 +663,7 @@ def verify_state(
                 env=env,
             ).stdout
             _require_signer(out, fingerprint, name)
+        _require_only_key(env, fingerprint)
     manifest = json.loads((directory / "release-manifest.json").read_text(encoding="utf-8"))
     status = json.loads((directory / "release-status.json").read_text(encoding="utf-8"))
     if status.get("release_id") != manifest.get("release_id"):
@@ -662,24 +800,8 @@ def verify_site(
         os.chmod(tmp, 0o700)
         env = _clean_env(GNUPGHOME=tmp)
         run(["gpg", "--batch", "--import", site / "gpg.key"], env=env)
-        out = run(["gpg", "--batch", "--status-fd", "2", "--decrypt", dist / "InRelease"], env=env)
-        _require_signer(out.stderr, fingerprint, "InRelease")
-        release = (dist / "Release").read_text(encoding="utf-8")
-        if out.stdout != release:
-            raise ScriptError("InRelease and Release contain different metadata")
-        detached = run(
-            [
-                "gpg",
-                "--batch",
-                "--status-fd",
-                "1",
-                "--verify",
-                dist / "Release.gpg",
-                dist / "Release",
-            ],
-            env=env,
-        )
-        _require_signer(detached.stdout, fingerprint, "Release.gpg")
+        release = _verify_release(dist, env, fingerprint)
+        _require_only_key(env, fingerprint)
     manifest = _verify_state_files(site, fingerprint, release_id)
     by_hash_enabled = "Acquire-By-Hash: yes" in release
     hashes = _release_hashes(release)
@@ -837,6 +959,9 @@ def main() -> int:
     vst.add_argument("--fingerprint", required=True)
     vst.add_argument("--expect-release-id", default="")
     vst.add_argument("--expect-package-version", default="")
+    vr = sub.add_parser("verify-repo")
+    vr.add_argument("directory", type=Path)
+    vr.add_argument("--fingerprint", required=True)
     anc = sub.add_parser("check-ancestry")
     anc.add_argument("--repo-dir", required=True, type=Path)
     anc.add_argument("--commit", required=True)
@@ -879,6 +1004,8 @@ def main() -> int:
         write_status(ns.repo_dir, ns.fingerprint, ns.status)
     elif ns.command == "verify-state":
         verify_state(ns.directory, ns.fingerprint, ns.expect_release_id, ns.expect_package_version)
+    elif ns.command == "verify-repo":
+        verify_repo(ns.directory, ns.fingerprint)
     elif ns.command == "check-ancestry":
         check_ancestry(ns.repo_dir, ns.commit)
     elif ns.command == "verify-site":

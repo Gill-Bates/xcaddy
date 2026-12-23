@@ -24,6 +24,7 @@ PUBLIC_URL = "https://gill-bates.github.io/xcaddy"
 HELP_URL = "https://github.com/Gill-Bates/xcaddy#readme"
 ARCHS = ("amd64", "arm64")
 ELF_MACHINES = {"amd64": 0x3E, "arm64": 0xB7}
+SECRET_ENV = ("APT_GPG_PRIVATE_KEY", "APT_GPG_PASSPHRASE")
 
 
 class ScriptError(Exception):
@@ -32,6 +33,12 @@ class ScriptError(Exception):
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return env (default: the process environment) without the signing secrets."""
+    source = os.environ if env is None else env
+    return {k: v for k, v in source.items() if k not in SECRET_ENV}
 
 
 def run(
@@ -46,7 +53,13 @@ def run(
     args = [str(c) for c in cmd]
     try:
         proc = subprocess.run(
-            args, capture_output=True, text=True, env=env, cwd=cwd, input=input_text, check=False
+            args,
+            capture_output=True,
+            text=True,
+            env=child_env(env),
+            cwd=cwd,
+            input=input_text,
+            check=False,
         )
     except FileNotFoundError as exc:
         raise ScriptError(f"tool not found: {args[0]}") from exc
@@ -123,7 +136,9 @@ def log(level: str, message: str) -> None:
 def _git(*args: str) -> str | None:
     cmd = ["git", "-C", str(Path(__file__).resolve().parent), *args]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, env=child_env(), timeout=30, check=False
+        )
     except OSError:
         return None
     except subprocess.SubprocessError:
